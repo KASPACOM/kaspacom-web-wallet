@@ -68,6 +68,7 @@ describe('WalletActionService approval gating', () => {
           useValue: {
             getCurrentWallet: () => undefined,
             getWalletByIdAndAccount: () => undefined,
+            getActionMonitoringOwners: () => [],
           },
         },
         {

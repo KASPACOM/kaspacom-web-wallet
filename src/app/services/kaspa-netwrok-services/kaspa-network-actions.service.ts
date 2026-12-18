@@ -86,8 +86,13 @@ export class KaspaNetworkActionsService {
   async connectAndDo<T>(
     fn: () => Promise<T>,
     attempts: number = Infinity,
+    disposalSignal?: AbortSignal,
   ): Promise<T> {
-    return await this.transactionsManager.connectAndDo<T>(fn, attempts);
+    return await this.transactionsManager.connectAndDo<T>(
+      fn,
+      attempts,
+      disposalSignal,
+    );
   }
 
   getConnectionStatusSignal(): Signal<RpcConnectionStatus> {

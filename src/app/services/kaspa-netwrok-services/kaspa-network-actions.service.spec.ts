@@ -5,6 +5,7 @@ import { RpcConnectionStatus } from '../../types/kaspa-network/rpc-connection-st
 import { CommitRevealAction } from '../../types/wallet-action';
 import { UtilsHelper } from '../utils.service';
 import { CovenantService } from '../covenant/covenant.service';
+import { DotkService } from '../dotk/dotk.service';
 import { KaspaWalletMnemonicActionsService } from './kaspa-wallet-mnemonic-actions.service';
 import { KaspaNetworkActionsService } from './kaspa-network-actions.service';
 import { KaspaNetworkTransactionsManagerService } from './kaspa-network-transactions-manager.service';
@@ -26,6 +27,7 @@ describe('KaspaNetworkActionsService reveal PSKT script validation', () => {
   beforeEach(() => {
     TestBed.configureTestingModule({
       providers: [
+        { provide: DotkService, useValue: {} },
         {
           provide: KaspaNetworkTransactionsManagerService,
           useValue: transactionsManager,

@@ -53,6 +53,7 @@ export class WalletService {
     equal: () => false,
   });
   private monitoringTransition: Promise<void> = Promise.resolve();
+  private walletCleanup: Promise<void> = Promise.resolve();
   // Bounded by currently running action queues, independent of UI/storage refs.
   private readonly actionMonitoringOwners = new Map<string, AppWallet>();
 
@@ -130,6 +131,33 @@ export class WalletService {
       wallets.map((wallet) => wallet.dispose()),
     );
     this.checkCleanupResults(results);
+  }
+
+  private async cleanupDeletedWallets(
+    wallets: AppWallet[],
+    shouldEvict: (wallet: AppWallet) => boolean,
+  ): Promise<void> {
+    const errors: unknown[] = [];
+    const selected = this.getCurrentWallet();
+    if (selected && shouldEvict(selected)) {
+      try {
+        await this.deselectCurrentWallet();
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    try {
+      await this.disposeWallets(wallets);
+    } catch (error) {
+      errors.push(error);
+    } finally {
+      this.allWalletsSignal.update(
+        (current) => current?.filter((wallet) => !shouldEvict(wallet)) ?? [],
+      );
+    }
+    if (errors.length) {
+      throw new AggregateError(errors, 'Failed to fully clean up deleted wallet');
+    }
   }
   private allWalletsSignal = signal<AppWallet[] | undefined>(undefined);
   private isL2DisplaySignal: WritableSignal<boolean>;
@@ -380,21 +408,12 @@ export class WalletService {
       };
     }
 
-    if (this.getCurrentWallet() === appWallet) {
-      await this.deselectCurrentWallet();
-    }
-    await appWallet.dispose();
-    this.allWalletsSignal.update((oldValue) => {
-      return (
-        oldValue?.filter(
-          (wallet) =>
-            !(
-              wallet.getId() == appWallet.getId() &&
-              wallet.getDerivedPath() == appWallet.getDerivedPath()
-            ),
-        ) || []
-      );
-    });
+    await this.cleanupDeletedWallets(
+      [appWallet],
+      (wallet) =>
+        wallet.getId() === appWallet.getId() &&
+        wallet.getDerivedPath() === appWallet.getDerivedPath(),
+    );
     return {
       success: true,
     };
@@ -424,19 +443,12 @@ export class WalletService {
     if (!result) {
       return false;
     }
-    if (this.getCurrentWallet()?.getId() === appWallet.getId()) {
-      await this.deselectCurrentWallet();
-    }
-    await this.disposeWallets(
+    await this.cleanupDeletedWallets(
       (this.allWalletsSignal() ?? []).filter(
         (wallet) => wallet.getId() === appWallet.getId(),
       ),
+      (wallet) => wallet.getId() === appWallet.getId(),
     );
-    this.allWalletsSignal.update((oldValue) => {
-      return (
-        oldValue?.filter((wallet) => wallet.getId() !== appWallet.getId()) || []
-      );
-    });
 
     return result;
   }
@@ -565,8 +577,12 @@ export class WalletService {
     const wallets = new Set(this.allWalletsSignal() ?? []);
     if (this.currentWalletSignal()) wallets.add(this.currentWalletSignal()!);
     this.isWalletLoaded = false;
-    // Dispose synchronously invalidates late starts and removes chain subscriptions.
-    const disposal = this.disposeWallets([...wallets]);
+    // Keep every in-flight cleanup in the chain, including after clearing the
+    // published refs, so a newer reload cannot publish over a live old owner.
+    const disposal = this.walletCleanup.then(() =>
+      this.disposeWallets([...wallets]),
+    );
+    this.walletCleanup = disposal;
     this.allWalletsSignal.set(undefined);
     this.currentWalletSignal.set(undefined);
     await disposal;

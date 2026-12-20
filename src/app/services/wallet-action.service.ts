@@ -53,7 +53,6 @@ interface OwnedWalletActionListItem extends WalletActionListItem {
 
 const INSTANT_ACTIONS: { [key: string]: boolean } = {
   [WalletActionType.SIGN_MESSAGE]: true,
-  [WalletActionType.EIP1193_PROVIDER_REQUEST]: true,
 };
 
 @Injectable({
@@ -586,68 +585,74 @@ export class WalletActionService {
     const wallet = this.walletService.getCurrentWallet();
     if (!wallet) return Promise.reject(new Error('Wallet not found'));
     wallet.throwIfDisposed();
-    if (INSTANT_ACTIONS[action.type]) {
+    if (action.type === WalletActionType.EIP1193_PROVIDER_REQUEST) {
       if (
-        action.type === WalletActionType.EIP1193_PROVIDER_REQUEST &&
         !this.ethereumHandleActionRequestService.isKasAction(action.data.method)
       ) {
         return this.ethereumHandleActionRequestService.doEIP1193ProviderRequest(
           action.data as EIP1193RequestPayload<EIP1193RequestType>,
-          this.walletService.getCurrentWallet()!,
-        );
-      } else {
-        return this.kaspaNetworkActionsService.doWalletAction(
-          action,
-          this.walletService.getCurrentWallet()!,
-          notifyUpdate,
+          wallet,
         );
       }
+    } else if (INSTANT_ACTIONS[action.type]) {
+      return this.kaspaNetworkActionsService.doWalletAction(
+        action,
+        wallet,
+        notifyUpdate,
+      );
     }
 
     const walletIdWithAccount = wallet.getIdWithAccount();
-    let resolve: (walletActionResult: WalletActionResultWithError) => void;
-    let reject: (error: any) => void;
-
-    const promise: Promise<WalletActionResultWithError> =
-      new Promise<WalletActionResultWithError>((res, rej) => {
+    const actionsListByWallet =
+      this.actionsListByWallet()![walletIdWithAccount] || [];
+    const createItem = (): OwnedWalletActionListItem => {
+      let resolve!: (result: WalletActionResultWithError) => void;
+      let reject!: (error: any) => void;
+      const promise = new Promise<WalletActionResultWithError>((res, rej) => {
         resolve = res;
         reject = rej;
       });
-
-    const actionsListByWallet =
-      this.actionsListByWallet()![walletIdWithAccount] || [];
-
-    const item: OwnedWalletActionListItem = {
-      action,
-      promise,
-      reject: reject!,
-      resolve: resolve!,
-      notifyUpdate,
-      wallet,
-      executionStarted: false,
+      const item: OwnedWalletActionListItem = {
+        action,
+        promise,
+        reject,
+        resolve,
+        notifyUpdate,
+        wallet,
+        executionStarted: false,
+      };
+      const onDisposed = () => {
+        if (item.executionStarted) return;
+        const remaining =
+          this.actionsListByWallet()[walletIdWithAccount] ?? [];
+        this.actionsListByWallet.set({
+          ...this.actionsListByWallet(),
+          [walletIdWithAccount]: remaining.filter(
+            (queued) => queued !== item,
+          ),
+        });
+        item.reject(new WalletDisposedError());
+      };
+      const lifetime = wallet.getDisposalSignal();
+      lifetime.addEventListener('abort', onDisposed, { once: true });
+      const releaseCancellation = () =>
+        lifetime.removeEventListener('abort', onDisposed);
+      // Both branches return normally so cancellation adds no unhandled rejection.
+      void promise.then(releaseCancellation, releaseCancellation);
+      return item;
     };
+
+    const item = createItem();
     actionsListByWallet.push(item);
-
-    const onDisposed = () => {
-      if (item.executionStarted) return;
-      const remaining = this.actionsListByWallet()[walletIdWithAccount] ?? [];
-      this.actionsListByWallet.set({
-        ...this.actionsListByWallet(),
-        [walletIdWithAccount]: remaining.filter((queued) => queued !== item),
-      });
-      item.reject(new WalletDisposedError());
-    };
-    const lifetime = wallet.getDisposalSignal();
-    lifetime.addEventListener('abort', onDisposed, { once: true });
-    const releaseCancellation = () =>
-      lifetime.removeEventListener('abort', onDisposed);
-    // Both branches return normally so cancellation adds no unhandled rejection.
-    void promise.then(releaseCancellation, releaseCancellation);
 
     const globalScope: any = window as any;
     if (globalScope.repeatAction) {
       for (let i = 1; i < globalScope.repeatAction; i++) {
-        actionsListByWallet.push(item);
+        const repeatedItem = createItem();
+        // Repeated entries have no external caller, but the queue owns their
+        // completion and cancellation promises.
+        void repeatedItem.promise.catch(() => undefined);
+        actionsListByWallet.push(repeatedItem);
       }
       globalScope.repeatAction = undefined;
     }
@@ -659,7 +664,7 @@ export class WalletActionService {
 
     this.startProcessingActionsOnActionListIfNotRunning(walletIdWithAccount);
 
-    return promise;
+    return item.promise;
   }
 
   private async startProcessingActionsOnActionListIfNotRunning(
@@ -680,6 +685,7 @@ export class WalletActionService {
       wallet.throwIfDisposed();
       this.walletService.claimActionMonitoringOwner(wallet);
       wallet.setIsCurrentlyActive(true);
+      await wallet.startListiningToWalletActions();
 
       while (
         this.actionsListByWallet()[walletIdWithAccount] &&

@@ -10,6 +10,7 @@ import init from '../../../public/kaspa/kaspa';
 import { AppWallet, WalletDisposedError } from '../classes/AppWallet';
 import { RpcConnectionStatus } from '../types/kaspa-network/rpc-connection-status.enum';
 import { WalletAction, WalletActionType } from '../types/wallet-action';
+import { EIP1193RequestType } from '@kaspacom/wallet-messages';
 import { WalletActionResultWithError } from '../types/wallet-action-result';
 import { WalletActionService } from './wallet-action.service';
 import { WalletService } from './wallet.service';
@@ -156,7 +157,15 @@ describe('Wallet action permanent-disposal cancellation', () => {
         { provide: Router, useValue: {} },
         { provide: Krc20WalletActionService, useValue: {} },
         { provide: BaseProtocolClassesService, useValue: {} },
-        { provide: EthereumHandleActionRequestService, useValue: {} },
+        {
+          provide: EthereumHandleActionRequestService,
+          useValue: {
+            isKasAction: jasmine.createSpy().and.returnValue(false),
+            doEIP1193ProviderRequest: jasmine
+              .createSpy()
+              .and.resolveTo({ success: true }),
+          },
+        },
         { provide: ApprovalFlowService, useValue: {} },
         { provide: MonitorService, useValue: {} },
       ],
@@ -342,6 +351,98 @@ describe('Wallet action permanent-disposal cancellation', () => {
     expect(service.getWalletIdsWithAccountsThatHaveWork()).toEqual([]);
     void wallets.logout();
     flushMicrotasks();
+  }));
+
+  it('starts monitoring for a queued same-ID owner even when it is deselected before handoff', fakeAsync(() => {
+    disconnected.set(RpcConnectionStatus.CONNECTED);
+    flushMonitoring();
+    let finishOld!: (result: WalletActionResultWithError) => void;
+    network.doWalletAction.and.callFake(
+      async (_action: WalletAction, owner: AppWallet) =>
+        owner === wallet
+          ? new Promise((resolve) => (finishOld = resolve))
+          : { success: true },
+    );
+    void enqueue();
+    flushMicrotasks();
+    void wallets.logout();
+    flushMicrotasks();
+
+    const replacement = createWallet();
+    own(replacement);
+    let replacementCompleted = false;
+    void enqueue().then((result) => (replacementCompleted = result.success));
+    flushMonitoring();
+    void wallets.deselectCurrentWallet();
+    flushMonitoring();
+
+    finishOld({ success: true });
+    flushMonitoring();
+
+    expect(replacementCompleted).toBeTrue();
+    expect(network.doWalletAction.calls.mostRecent().args[1]).toBe(replacement);
+    expect(network.initMempoolTransactionManager).toHaveBeenCalledTimes(2);
+    void wallets.logout();
+    flushMonitoring();
+  }));
+
+  it('keeps KAS EIP-1193 sends inside the owned queue', fakeAsync(() => {
+    ready(wallet);
+    const handler = TestBed.inject(EthereumHandleActionRequestService);
+    (handler.isKasAction as jasmine.Spy).and.returnValue(true);
+    const request: WalletAction = {
+      type: WalletActionType.EIP1193_PROVIDER_REQUEST,
+      data: {
+        method: EIP1193RequestType.KAS_SEND_TRANSACTION,
+        params: [{}, {}],
+      } as any,
+    };
+    let result: WalletActionResultWithError | undefined;
+    let finish!: (value: WalletActionResultWithError) => void;
+    network.doWalletAction.and.returnValue(
+      new Promise((resolve) => (finish = resolve)),
+    );
+
+    void (service as any).doWalletAction(request, async () => undefined).then(
+      (value: WalletActionResultWithError) => (result = value),
+    );
+    flushMicrotasks();
+
+    expect(network.doWalletAction).toHaveBeenCalledOnceWith(
+      request,
+      wallet,
+      jasmine.any(Function),
+    );
+    expect(handler.doEIP1193ProviderRequest).not.toHaveBeenCalled();
+    expect(wallets.getActionMonitoringOwners()).toEqual([wallet]);
+    expect(result).toBeUndefined();
+    finish({ success: true });
+    flushMicrotasks();
+    expect(result).toEqual({ success: true });
+    expect(wallets.getActionMonitoringOwners()).toEqual([]);
+  }));
+
+  it('waits for every repeated action execution before releasing its owner', fakeAsync(() => {
+    ready(wallet);
+    (window as any).repeatAction = 2;
+    let finishRepeated!: (result: WalletActionResultWithError) => void;
+    network.doWalletAction.and.returnValues(
+      Promise.resolve({ success: true }),
+      new Promise((resolve) => (finishRepeated = resolve)),
+    );
+    let callerCompleted = false;
+
+    void enqueue().then(() => (callerCompleted = true));
+    flushMicrotasks();
+
+    expect(network.doWalletAction).toHaveBeenCalledTimes(2);
+    expect(callerCompleted).toBeTrue();
+    expect(wallets.getActionMonitoringOwners()).toEqual([wallet]);
+
+    finishRepeated({ success: true });
+    flushMicrotasks();
+
+    expect(wallets.getActionMonitoringOwners()).toEqual([]);
   }));
 
   it('preserves real readiness for a dispatched multi-step action while canceling normal waiters', fakeAsync(() => {

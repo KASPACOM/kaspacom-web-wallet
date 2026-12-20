@@ -159,13 +159,38 @@ describe('WalletService monitoring ownership', () => {
     const first = service.forceReloadWallets();
     await Promise.resolve();
     const second = service.forceReloadWallets();
-    await second;
+    let secondFinished = false;
+    void second.then(() => (secondFinished = true));
+    await Promise.resolve();
+    expect(secondFinished).toBeFalse();
+    expect(create).not.toHaveBeenCalled();
     finishCleanup();
-    await first;
+    await Promise.all([first, second]);
+    expect(secondFinished).toBeTrue();
     expect(create).toHaveBeenCalledTimes(1);
     expect(service.getAllWallets()()![0]).toBe(
       replacement as unknown as AppWallet,
     );
     expect(replacement.dispose).not.toHaveBeenCalled();
+  });
+
+  it('evicts a deleted wallet and attempts disposal even when deselection fails', async () => {
+    const wallet = walletFixture(7);
+    setWallets([wallet]);
+    (service as any).currentWalletSignal.set(wallet);
+    saved.wallets = [{ id: 7, name: 'deleted', privateKey: 'fixture' }];
+    const deselectError = new Error('deselect failed');
+    const disposeError = new Error('dispose failed');
+    wallet.stopListiningToWalletActions.and.rejectWith(deselectError);
+    wallet.dispose.and.rejectWith(disposeError);
+
+    await expectAsync(
+      service.deleteWallet(wallet.getIdWithAccount()),
+    ).toBeRejectedWithError(AggregateError);
+
+    expect(wallet.stopListiningToWalletActions).toHaveBeenCalled();
+    expect(wallet.dispose).toHaveBeenCalled();
+    expect(service.getAllWallets()()).toEqual([]);
+    expect(service.getCurrentWallet()).toBeUndefined();
   });
 });

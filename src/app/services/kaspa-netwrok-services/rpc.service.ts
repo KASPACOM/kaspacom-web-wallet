@@ -10,6 +10,21 @@ export class RpcService {
   private readonly kaspaL1NetworkService = inject(KaspaL1NetworkService);
 
   private RPC?: RpcClient;
+  private disconnectHandler?: { rpc: RpcClient; callback: () => void };
+
+  setDisconnectHandler(rpc: RpcClient, callback: () => void): void {
+    this.clearDisconnectHandler();
+    rpc.addEventListener('disconnect', callback);
+    this.disconnectHandler = { rpc, callback };
+  }
+
+  clearDisconnectHandler(): void {
+    if (this.disconnectHandler) {
+      const { rpc, callback } = this.disconnectHandler;
+      rpc.removeEventListener('disconnect', callback);
+      this.disconnectHandler = undefined;
+    }
+  }
   private network: string;
   private usingConfiguredRpcUrl = false;
   private usingResolver = false;
@@ -25,6 +40,7 @@ export class RpcService {
   }
 
   refreshRpc(options?: { resetConfiguredRpcUrl?: boolean }) {
+    this.clearDisconnectHandler();
     const previousRpc = this.RPC;
     this.network = this.kaspaL1NetworkService.getNetworkId();
     this.usingConfiguredRpcUrl = false;
@@ -81,6 +97,7 @@ export class RpcService {
   }
 
   useResolver(): void {
+    this.clearDisconnectHandler();
     const previousRpc = this.RPC;
     this.network = this.kaspaL1NetworkService.getNetworkId();
     this.usingConfiguredRpcUrl = false;

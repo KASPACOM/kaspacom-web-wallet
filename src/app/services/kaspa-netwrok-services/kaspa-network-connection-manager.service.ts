@@ -27,7 +27,6 @@ export class KaspaNetworkConnectionManagerService implements OnDestroy {
   private reconnectTimeout?: ReturnType<typeof setTimeout>;
   private reconnectScheduledFor?: number;
   private reconnectAttempts = 0;
-  private attachedRpcs = new WeakSet<RpcClient>();
   private onlineHandler?: () => void;
   private visibilityHandler?: () => void;
   private connectionStatusSignal: WritableSignal<RpcConnectionStatus> =
@@ -52,6 +51,7 @@ export class KaspaNetworkConnectionManagerService implements OnDestroy {
       }
     }
     this.clearReconnectTimeout();
+    this.rpcService.clearDisconnectHandler();
   }
 
   private setSignalStatusIfChanged(status: RpcConnectionStatus) {
@@ -77,12 +77,7 @@ export class KaspaNetworkConnectionManagerService implements OnDestroy {
   }
 
   private attachDisconnectHandler(currentRpc: RpcClient): void {
-    if (this.attachedRpcs.has(currentRpc)) {
-      return;
-    }
-    this.attachedRpcs.add(currentRpc);
-
-    currentRpc.addEventListener('disconnect', () => {
+    this.rpcService.setDisconnectHandler(currentRpc, () => {
       if (this.rpcService.getRpc() !== currentRpc) {
         return;
       }

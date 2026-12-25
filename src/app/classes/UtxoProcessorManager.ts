@@ -26,6 +26,7 @@ export class UtxoProcessorManager {
   private processorEventListenerTimeout: undefined | NodeJS.Timeout = undefined;
   private processorEventListenerTimoutReached: boolean = false;
   private disposed = false;
+  private disposal?: Promise<void>;
 
   private processorHandlerWithBind: (() => Promise<void>) | undefined =
     undefined;
@@ -120,6 +121,7 @@ export class UtxoProcessorManager {
       await this.runRpcOperation('utxoContext.clear', () =>
         this.context!.clear(),
       );
+      if (this.disposed) return;
       await this.runRpcOperation('utxoContext.trackAddresses', () =>
         this.context!.trackAddresses([this.publicAddress]),
       );
@@ -137,19 +139,22 @@ export class UtxoProcessorManager {
     await this.registerProcessor();
   }
 
-  async dispose(): Promise<void> {
-    if (this.disposed) {
-      return;
-    }
+  dispose(): Promise<void> {
     this.disposed = true;
+    this.disposal ??= this.cleanup();
+    return this.disposal;
+  }
 
+  private async cleanup(): Promise<void> {
     clearTimeout(this.processorEventListenerTimeout);
     if (this.waitForOutgoingUtxoPromise) {
       this.resolveAndClearWaitForOutgoingUtxoPromise();
     }
-
-    await this.stopAndUnregisterProcessor();
-    await this.context!.clear();
+    try {
+      await this.stopAndUnregisterProcessor();
+    } finally {
+      await this.context?.clear();
+    }
   }
 
   private async registerProcessor() {
@@ -158,7 +163,9 @@ export class UtxoProcessorManager {
       this.processorEventListenerReject?.(
         'Timeout on Transaction completion at registerProcessor()',
       );
-      void this.dispose();
+      void this.dispose().catch((error) => {
+        console.warn('Failed to clean up timed-out UTXO processor', error);
+      });
     }, WAIT_TIMEOUT);
 
     this.processorEventListenerPromise = new Promise((resolve, reject) => {

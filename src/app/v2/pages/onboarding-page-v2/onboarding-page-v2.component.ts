@@ -184,7 +184,7 @@ export class OnboardingPageV2Component implements AfterViewInit, OnDestroy {
     try {
       await this.passwordManagerService.clearAllData();
       await this.walletService.logout();
-      this.walletService.resetWalletLoadingState();
+      await this.walletService.resetWalletLoadingState();
 
       this.shouldShowLogin.set(false);
       this.onboardingStep.set(OnboardingStep.WELCOME);
@@ -271,7 +271,7 @@ export class OnboardingPageV2Component implements AfterViewInit, OnDestroy {
       await this.router.navigateByUrl(getSafeReturnUrl(this.activatedRoute));
     } catch (error) {
       console.error('Login failed', error);
-      this.walletService.resetWalletLoadingState();
+      await this.walletService.resetWalletLoadingState();
       this.loginForm
         .get('password')
         ?.setErrors(

@@ -31,7 +31,7 @@ import {
 } from './kaspa-netwrok-services/kaspa-network-actions.service';
 import { WalletActionResultWithError } from '../types/wallet-action-result';
 import { RpcConnectionStatus } from '../types/kaspa-network/rpc-connection-status.enum';
-import { AppWallet } from '../classes/AppWallet';
+import { AppWallet, WalletDisposedError } from '../classes/AppWallet';
 import { toObservable } from '@angular/core/rxjs-interop';
 import { PsktTransaction } from '../types/kaspa-network/pskt-transaction.interface';
 import { Krc20WalletActionService } from './protocols/krc20/krc20-wallet-actions.service';
@@ -46,9 +46,13 @@ import {
 import { MonitorService } from './monitor.service';
 import { DotkTransferActionData } from './dotk/dotk.types';
 
+interface OwnedWalletActionListItem extends WalletActionListItem {
+  wallet: AppWallet;
+  executionStarted: boolean;
+}
+
 const INSTANT_ACTIONS: { [key: string]: boolean } = {
   [WalletActionType.SIGN_MESSAGE]: true,
-  [WalletActionType.EIP1193_PROVIDER_REQUEST]: true,
 };
 
 @Injectable({
@@ -68,7 +72,7 @@ export class WalletActionService {
   private readonly monitorService = inject(MonitorService);
 
   private actionsListByWallet = signal<{
-    [walletIdWithAccount: string]: WalletActionListItem[];
+    [walletIdWithAccount: string]: OwnedWalletActionListItem[];
   }>({});
   private isActionsRunningByWallet = signal<{
     [walletIdWithAccount: string]: boolean;
@@ -95,36 +99,27 @@ export class WalletActionService {
       this.kaspaNetworkActionsService.getConnectionStatusSignal(),
     ).subscribe((status) => {
       const walletsThatHaveWork = this.getWalletIdsWithAccountsThatHaveWork();
-      if (status == RpcConnectionStatus.CONNECTED) {
-        for (const walletIdAndAccount of walletsThatHaveWork) {
-          this.walletService
-            .getWalletByIdAndAccount(walletIdAndAccount)
-            ?.startListiningToWalletActions();
-        }
-        if (
-          this.walletService.getCurrentWallet() &&
-          !walletsThatHaveWork.includes(
-            this.walletService.getCurrentWallet()!.getIdWithAccount(),
+      const wallets = new Set<AppWallet>(
+        this.walletService.getActionMonitoringOwners(),
+      );
+      for (const id of walletsThatHaveWork) {
+        const wallet = this.walletService.getWalletByIdAndAccount(id);
+        if (wallet) wallets.add(wallet);
+      }
+      const currentWallet = this.walletService.getCurrentWallet();
+      if (currentWallet) wallets.add(currentWallet);
+      if (wallets.size) {
+        void this.walletService
+          .updateWalletMonitoring(
+            [...wallets],
+            status === RpcConnectionStatus.CONNECTED,
           )
-        ) {
-          this.walletService
-            .getCurrentWallet()
-            ?.startListiningToWalletActions();
-        }
-      } else {
-        for (const walletIdAndAccount of walletsThatHaveWork) {
-          this.walletService
-            .getWalletByIdAndAccount(walletIdAndAccount)
-            ?.stopListiningToWalletActions();
-        }
-        if (
-          this.walletService.getCurrentWallet() &&
-          !walletsThatHaveWork.includes(
-            this.walletService.getCurrentWallet()!.getIdWithAccount(),
-          )
-        ) {
-          this.walletService.getCurrentWallet()?.stopListiningToWalletActions();
-        }
+          .catch((error) => {
+            console.warn(
+              'Failed to update wallet monitoring after RPC status change',
+              error,
+            );
+          });
       }
     });
   }
@@ -587,60 +582,78 @@ export class WalletActionService {
     action: WalletAction,
     notifyUpdate: (transactionId: string) => Promise<any>,
   ): Promise<WalletActionResultWithError> {
-    if (INSTANT_ACTIONS[action.type]) {
+    const wallet = this.walletService.getCurrentWallet();
+    if (!wallet) return Promise.reject(new Error('Wallet not found'));
+    wallet.throwIfDisposed();
+    if (action.type === WalletActionType.EIP1193_PROVIDER_REQUEST) {
       if (
-        action.type === WalletActionType.EIP1193_PROVIDER_REQUEST &&
         !this.ethereumHandleActionRequestService.isKasAction(action.data.method)
       ) {
         return this.ethereumHandleActionRequestService.doEIP1193ProviderRequest(
           action.data as EIP1193RequestPayload<EIP1193RequestType>,
-          this.walletService.getCurrentWallet()!,
-        );
-      } else {
-        return this.kaspaNetworkActionsService.doWalletAction(
-          action,
-          this.walletService.getCurrentWallet()!,
-          notifyUpdate,
+          wallet,
         );
       }
+    } else if (INSTANT_ACTIONS[action.type]) {
+      return this.kaspaNetworkActionsService.doWalletAction(
+        action,
+        wallet,
+        notifyUpdate,
+      );
     }
 
-    const walletIdWithAccount = this.walletService
-      .getCurrentWallet()!
-      .getIdWithAccount();
-    let resolve: (walletActionResult: WalletActionResultWithError) => void;
-    let reject: (error: any) => void;
-
-    const promise: Promise<WalletActionResultWithError> =
-      new Promise<WalletActionResultWithError>((res, rej) => {
+    const walletIdWithAccount = wallet.getIdWithAccount();
+    const actionsListByWallet =
+      this.actionsListByWallet()![walletIdWithAccount] || [];
+    const createItem = (): OwnedWalletActionListItem => {
+      let resolve!: (result: WalletActionResultWithError) => void;
+      let reject!: (error: any) => void;
+      const promise = new Promise<WalletActionResultWithError>((res, rej) => {
         resolve = res;
         reject = rej;
       });
+      const item: OwnedWalletActionListItem = {
+        action,
+        promise,
+        reject,
+        resolve,
+        notifyUpdate,
+        wallet,
+        executionStarted: false,
+      };
+      const onDisposed = () => {
+        if (item.executionStarted) return;
+        const remaining =
+          this.actionsListByWallet()[walletIdWithAccount] ?? [];
+        this.actionsListByWallet.set({
+          ...this.actionsListByWallet(),
+          [walletIdWithAccount]: remaining.filter(
+            (queued) => queued !== item,
+          ),
+        });
+        item.reject(new WalletDisposedError());
+      };
+      const lifetime = wallet.getDisposalSignal();
+      lifetime.addEventListener('abort', onDisposed, { once: true });
+      const releaseCancellation = () =>
+        lifetime.removeEventListener('abort', onDisposed);
+      // Both branches return normally so cancellation adds no unhandled rejection.
+      void promise.then(releaseCancellation, releaseCancellation);
+      return item;
+    };
 
-    const actionsListByWallet =
-      this.actionsListByWallet()![walletIdWithAccount] || [];
-
-    actionsListByWallet.push({
-      action,
-      promise,
-      reject: reject!,
-      resolve: resolve!,
-      notifyUpdate,
-    });
+    const item = createItem();
+    actionsListByWallet.push(item);
 
     const globalScope: any = window as any;
-
     if (globalScope.repeatAction) {
       for (let i = 1; i < globalScope.repeatAction; i++) {
-        actionsListByWallet.push({
-          action,
-          promise,
-          reject: reject!,
-          resolve: resolve!,
-          notifyUpdate,
-        });
+        const repeatedItem = createItem();
+        // Repeated entries have no external caller, but the queue owns their
+        // completion and cancellation promises.
+        void repeatedItem.promise.catch(() => undefined);
+        actionsListByWallet.push(repeatedItem);
       }
-
       globalScope.repeatAction = undefined;
     }
 
@@ -651,7 +664,7 @@ export class WalletActionService {
 
     this.startProcessingActionsOnActionListIfNotRunning(walletIdWithAccount);
 
-    return promise;
+    return item.promise;
   }
 
   private async startProcessingActionsOnActionListIfNotRunning(
@@ -661,23 +674,23 @@ export class WalletActionService {
       return;
     }
 
-    const wallet =
-      this.walletService.getWalletByIdAndAccount(walletIdWithAccount);
+    const wallet = this.actionsListByWallet()[walletIdWithAccount]?.[0]?.wallet;
+    if (!wallet) return;
 
     this.isActionsRunningByWallet.set({
       ...this.isActionsRunningByWallet(),
       [walletIdWithAccount]: true,
     });
-    wallet?.setIsCurrentlyActive(true);
-
     try {
-      if (!wallet) {
-        throw new Error('Wallet not found');
-      }
+      wallet.throwIfDisposed();
+      this.walletService.claimActionMonitoringOwner(wallet);
+      wallet.setIsCurrentlyActive(true);
+      await wallet.startListiningToWalletActions();
 
       while (
         this.actionsListByWallet()[walletIdWithAccount] &&
-        this.actionsListByWallet()[walletIdWithAccount].length > 0
+        this.actionsListByWallet()[walletIdWithAccount].length > 0 &&
+        this.actionsListByWallet()[walletIdWithAccount][0].wallet === wallet
       ) {
         const actionsList = this.actionsListByWallet()[walletIdWithAccount];
 
@@ -699,6 +712,7 @@ export class WalletActionService {
           }
         }
 
+        wallet.throwIfDisposed();
         const action = actionsList!.shift()!;
 
         this.actionsListByWallet.set({
@@ -709,55 +723,95 @@ export class WalletActionService {
         try {
           await this.showTransactionLoaderToUser(0);
 
-          await this.kaspaNetworkActionsService.connectAndDo(async () => {
-            const validationResult = await this.validateAction(
-              action.action,
-              wallet,
-            );
-
-            if (!validationResult.isValidated) {
-              console.error(
-                '[WalletAction] Action failed queue-time validation:',
-                action.action.type,
-                'errorCode:',
-                validationResult.errorCode,
+          const execution = this.kaspaNetworkActionsService.connectAndDo(
+            async () => {
+              this.assertQueuedActionCanStart(action);
+              const validationResult = await this.validateAction(
+                action.action,
+                wallet,
               );
-              action.resolve({
-                success: false,
-                errorCode: validationResult.errorCode,
-              });
-            } else {
-              const result =
-                await this.kaspaNetworkActionsService.doWalletAction(
-                  action.action,
-                  wallet,
-                  action.notifyUpdate,
-                );
 
-              action.resolve(result);
-            }
-          });
+              if (!validationResult.isValidated) {
+                console.error(
+                  '[WalletAction] Action failed queue-time validation:',
+                  action.action.type,
+                  'errorCode:',
+                  validationResult.errorCode,
+                );
+                action.resolve({
+                  success: false,
+                  errorCode: validationResult.errorCode,
+                });
+              } else {
+                this.assertQueuedActionCanStart(action);
+                // After this boundary, disposal cannot claim to cancel broadcast.
+                action.executionStarted = true;
+                const finishExecution = wallet.beginActionExecution();
+                try {
+                  const result =
+                    await this.kaspaNetworkActionsService.doWalletAction(
+                      action.action,
+                      wallet,
+                      action.notifyUpdate,
+                    );
+                  action.resolve(result);
+                } finally {
+                  finishExecution();
+                }
+              }
+            },
+            Infinity,
+            wallet.getDisposalSignal(),
+          );
+          // Before execution, disposal settles the caller even if connection or
+          // validation has not returned yet. Its late callback still checks owner.
+          await Promise.race([execution, action.promise]);
         } catch (error) {
-          console.error(error);
+          if (!(error instanceof WalletDisposedError)) console.error(error);
           action.reject(error);
         }
       }
     } catch (error) {
-      console.error(error);
+      if (!(error instanceof WalletDisposedError)) console.error(error);
+      const queued = this.actionsListByWallet()[walletIdWithAccount] ?? [];
+      this.actionsListByWallet.set({
+        ...this.actionsListByWallet(),
+        [walletIdWithAccount]: queued.filter((item) => item.wallet !== wallet),
+      });
+      for (const item of queued) {
+        if (item.wallet === wallet) item.reject(error);
+      }
     } finally {
+      // Release permanent disposal before awaiting stop, avoiding an idle/stop cycle.
+      wallet.setIsCurrentlyActive(false);
+      if (this.walletService.getCurrentWallet() !== wallet) {
+        await wallet.stopListiningToWalletActions().catch((error) => {
+          console.warn('Failed to stop completed wallet monitoring', error);
+        });
+      }
+      await this.walletService
+        .releaseActionMonitoringOwner(wallet)
+        .catch((error) => {
+          console.warn('Failed to hand off wallet monitoring ownership', error);
+        });
       this.isActionsRunningByWallet.set({
         ...this.isActionsRunningByWallet(),
         [walletIdWithAccount]: false,
       });
-      wallet?.setIsCurrentlyActive(false);
-
-      if (
-        this.walletService.getCurrentWallet()?.getIdWithAccount() !=
-        walletIdWithAccount
-      ) {
-        wallet?.stopListiningToWalletActions();
-      }
+      // A replacement may have queued same-ID work while this owner was closing.
+      void this.startProcessingActionsOnActionListIfNotRunning(
+        walletIdWithAccount,
+      );
     }
+  }
+
+  private assertQueuedActionCanStart(action: OwnedWalletActionListItem): void {
+    if (action.executionStarted && action.wallet.getDisposalSignal().aborted) {
+      throw new Error(
+        'Wallet closed after execution started; transaction outcome was not canceled',
+      );
+    }
+    action.wallet.throwIfDisposed();
   }
 
   async validateAction(

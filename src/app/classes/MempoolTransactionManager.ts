@@ -22,6 +22,10 @@ export class MempoolTransactionManager {
   private transactionConfirmedPromise: Promise<void> | undefined;
   private transactionConfirmedResolve: (() => void) | undefined;
   private disposed = false;
+  private initialization?: Promise<void>;
+  private disposal?: Promise<void>;
+  private listening = false;
+  private subscribed = false;
 
   constructor(
     private readonly rpc: RpcClient,
@@ -32,37 +36,62 @@ export class MempoolTransactionManager {
       this.utxoChangedEventListener.bind(this);
   }
 
-  async init() {
-    this.disposed = false;
-    await this.runRpcOperation('subscribeUtxosChanged', () =>
-      this.rpc.subscribeUtxosChanged([this.publicAddress]),
-    );
-    await this.rpc.addEventListener(this.utxoChangedEventListenerWithBind!);
-
-    await this.refreshMempoolTransactions();
+  init(): Promise<void> {
+    if (this.disposed) {
+      return Promise.reject(new Error('Mempool manager is disposed'));
+    }
+    this.initialization ??= this.initialize();
+    return this.initialization;
   }
 
-  async dispose() {
-    if (this.disposed) {
-      return;
+  private async initialize(): Promise<void> {
+    try {
+      this.rpc.addEventListener(
+        'utxos-changed',
+        this.utxoChangedEventListenerWithBind!,
+      );
+      this.listening = true;
+      await this.runRpcOperation('subscribeUtxosChanged', () =>
+        this.rpc.subscribeUtxosChanged([this.publicAddress]),
+      );
+      this.subscribed = true;
+      await this.refreshMempoolTransactions();
+    } catch (error) {
+      this.disposed = true;
+      try {
+        await this.cleanup();
+      } catch (cleanupError) {
+        console.warn('Failed to clean up mempool initialization', cleanupError);
+      }
+      throw error;
     }
-    this.disposed = true;
+  }
 
-    if (this.utxoChangedEventListenerWithBind) {
+  dispose(): Promise<void> {
+    this.disposed = true;
+    this.disposal ??= (async () => {
+      // Initialization owns partial-failure cleanup and its caller owns the error.
+      await this.initialization?.catch(() => undefined);
+      await this.cleanup();
+    })();
+    return this.disposal;
+  }
+
+  private async cleanup(): Promise<void> {
+    if (this.listening) {
       this.rpc.removeEventListener(
         'utxos-changed',
-        this.utxoChangedEventListenerWithBind,
+        this.utxoChangedEventListenerWithBind!,
       );
+      this.listening = false;
     }
-
-    try {
-      await this.rpc.unsubscribeUtxosChanged([this.publicAddress]);
-    } catch (err) {
-      console.warn('Failed to unsubscribe UTXO changes', err);
-    }
-
+    this.transactionConfirmedResolve?.();
     this.transactionConfirmedPromise = undefined;
     this.transactionConfirmedResolve = undefined;
+    if (this.subscribed) {
+      this.subscribed = false;
+      await this.rpc.unsubscribeUtxosChanged([this.publicAddress]);
+    }
   }
 
   async refreshMempoolTransactions(handled = false) {
@@ -80,6 +109,10 @@ export class MempoolTransactionManager {
         }),
       handled,
     )) as any as IMempoolResult;
+
+    if (this.disposed) {
+      return;
+    }
 
     const currentWalletEntries = mempoolTransactions.entries[0];
 

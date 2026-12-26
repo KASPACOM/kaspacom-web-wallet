@@ -1,0 +1,97 @@
+name: Publish GCP frontend image
+
+on:
+  push:
+    branches: [develop, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  GAR_ROOT: us-east4-docker.pkg.dev/kaspacom-prod-202612/production/kaspacom
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm install
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CI: 'true'
+
+      - name: Build branch assets
+        run: |
+          case "$GITHUB_REF_NAME" in
+            develop) npx ng build --configuration development ; suffix=dev ;;
+            main) npx ng build ; suffix=prod ;;
+            *) echo "Unsupported branch: $GITHUB_REF_NAME" >&2; exit 1 ;;
+          esac
+          echo "GAR_IMAGE=${GAR_ROOT}/web-wallet-${suffix}" >> "$GITHUB_ENV"
+
+      - name: Prepare static image
+        run: |
+          test -f dist/wallet-front-new/browser/index.html
+          cat > dist/wallet-front-new/browser/Dockerfile.gcp <<'DOCKERFILE'
+          FROM nginxinc/nginx-unprivileged:stable-alpine
+          COPY . /usr/share/nginx/html/
+          COPY nginx.gcp.conf /etc/nginx/conf.d/default.conf
+          EXPOSE 8080
+          DOCKERFILE
+          cat > dist/wallet-front-new/browser/nginx.gcp.conf <<'NGINX'
+          server {
+            listen 8080;
+            server_name _;
+            root /usr/share/nginx/html;
+            index index.html;
+            location / { try_files $uri $uri/ /index.html; }
+          }
+          NGINX
+
+      - name: Authenticate to Google
+        id: auth
+        uses: google-github-actions/auth@v3
+        with:
+          project_id: kaspacom-prod-202612
+          workload_identity_provider: ${{ vars.GCP_IMAGE_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_IMAGE_PUBLISHER_SA }}
+          token_format: access_token
+          create_credentials_file: false
+
+      - name: Log in to Artifact Registry
+        uses: docker/login-action@v4
+        with:
+          registry: us-east4-docker.pkg.dev
+          username: oauth2accesstoken
+          password: ${{ steps.auth.outputs.access_token }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and push image
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: ./dist/wallet-front-new/browser
+          file: ./dist/wallet-front-new/browser/Dockerfile.gcp
+          platforms: linux/amd64
+          push: true
+          tags: ${{ env.GAR_IMAGE }}:${{ github.sha }}
+
+      - name: Record image digest
+        env:
+          IMAGE: ${{ env.GAR_IMAGE }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          echo "Image: ${IMAGE}@${DIGEST}" >> "$GITHUB_STEP_SUMMARY"

@@ -44,7 +44,7 @@
     "@kaspacom/swap-sdk": "^1.1.26",
     "@kaspacom/ui-kit": "^0.3.31",
     "@kaspacom/wallet-messages": "^1.0.35",
-    "@segment/analytics-next": "1.81.1",
+    "@segment/analytics-next": "1.84.4",
     "@sentry/angular": "^10.31.0",
     "@sentry/cli": "^2.58.4",
     "angularx-qrcode": "^21.0.5",
@@ -83,5 +83,8 @@
   },
   "optionalDependencies": {
     "@rollup/rollup-linux-x64-gnu": "^4.45.1"
+  },
+  "overrides": {
+    "qs": "6.17.2"
   }
 }

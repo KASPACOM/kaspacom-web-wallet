@@ -1,9 +1,7 @@
 name: Deploy Dev ENV
 
 on:
-  push:
-    branches:
-      - develop # Change this to the branch you want to deploy from
+  workflow_dispatch:
 
 permissions:
   contents: read

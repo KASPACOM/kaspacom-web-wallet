@@ -1,9 +1,7 @@
 name: Deploy Prod ENV
 
 on:
-  push:
-    branches:
-      - main # Change this to the branch you want to deploy from
+  workflow_dispatch:
 
 permissions:
   contents: read

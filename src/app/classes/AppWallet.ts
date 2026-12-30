@@ -23,7 +23,6 @@ import { ethers } from 'ethers';
 import { BaseEthereumProvider } from '../services/etherium-services/base-ethereum-provider';
 import { EthereumWalletChainManager } from '../services/etherium-services/etherium-wallet-chain.manager';
 import { KaspaWalletMnemonicActionsService } from '../services/kaspa-netwrok-services/kaspa-wallet-mnemonic-actions.service';
-import { isMalformedKaspaRpcResponseError } from '../observability/kaspa-rpc-errors';
 import {
   computeDegradedL2WalletState,
   computeFreshL2WalletState,
@@ -251,10 +250,7 @@ export class AppWallet {
         } catch (cleanupError) {
           console.warn('Failed to clean up wallet monitoring', cleanupError);
         }
-        if (!isMalformedKaspaRpcResponseError(error)) {
-          throw error;
-        }
-        console.warn('Failed to initialize wallet monitoring', error);
+        throw error;
       }
     });
   }
@@ -268,11 +264,43 @@ export class AppWallet {
     );
   }
 
+  private async initializeMonitoringManager<T extends { dispose(): Promise<void> }>(
+    initialize: (signal?: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    // Dispatched actions retain monitoring until they finish. Only startup
+    // before execution is canceled when its wallet owner is disposed.
+    const signal = this.executingAction
+      ? undefined
+      : this.disposalController.signal;
+    if (!signal) return initialize();
+    if (signal.aborted) throw new WalletDisposedError();
+    let onDisposed!: () => void;
+    const canceled = new Promise<never>((_, reject) => {
+      onDisposed = () => reject(new WalletDisposedError());
+      signal.addEventListener('abort', onDisposed, { once: true });
+    });
+    const initialized = initialize(signal).then(async (manager) => {
+      if (signal.aborted) {
+        await manager.dispose();
+        throw new WalletDisposedError();
+      }
+      return manager;
+    });
+    try {
+      return await Promise.race([initialized, canceled]);
+    } finally {
+      signal.removeEventListener('abort', onDisposed);
+    }
+  }
+
   private async startMonitoring(generation: number): Promise<void> {
     if (!this.mempoolTransactionsManager) {
       const manager =
-        await this.kaspaNetworkActionsService.initMempoolTransactionManager(
-          this.getAddress(),
+        await this.initializeMonitoringManager((signal) =>
+          this.kaspaNetworkActionsService.initMempoolTransactionManager(
+            this.getAddress(),
+            signal,
+          ),
         );
       if (!this.canStart(generation)) {
         await manager.dispose();
@@ -312,8 +340,11 @@ export class AppWallet {
 
     if (!this.utxoProcessorManager) {
       const manager =
-        await this.kaspaNetworkActionsService.initUtxoProcessorManager(
-          this.getAddress(),
+        await this.initializeMonitoringManager((signal) =>
+          this.kaspaNetworkActionsService.initUtxoProcessorManager(
+            this.getAddress(),
+            signal,
+          ),
         );
       if (!this.canStart(generation)) {
         await manager.dispose();

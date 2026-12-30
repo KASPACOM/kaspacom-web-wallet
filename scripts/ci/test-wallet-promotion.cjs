@@ -5,11 +5,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 const ts = require('typescript');
 const root = process.env.WALLET_SOURCE_ROOT || path.resolve(__dirname, '../..');
-const read = p => fs.readFileSync(path.join(root, 'src/app', p), 'utf8');
+const read = p => process.env.WALLET_SOURCE_REV
+  ? require('node:child_process').execFileSync('git', ['show', `${process.env.WALLET_SOURCE_REV}:src/app/${p}`], {cwd:root,encoding:'utf8'})
+  : fs.readFileSync(path.join(root, 'src/app', p), 'utf8');
 const signal = value => Object.assign(() => value, { set: v => { value = v; } });
 function methods(file, names, context = {}) {
   const source = ts.createSourceFile(file, read(file), ts.ScriptTarget.Latest, true);
-  const cls = source.statements.find(ts.isClassDeclaration);
+  const cls = source.statements.find(n => ts.isClassDeclaration(n) && n.members.some(m => names.includes(m.name?.getText(source))));
   const members = cls.members.filter(m => names.includes(m.name?.getText(source)));
   assert.equal(members.length, names.length, `Missing test target in ${file}`);
   const code = `class Subject {${members.map(m => m.getText(source)).join('\n')}}; return Subject;`;
@@ -123,4 +125,61 @@ test('stale action progress and errors cannot overwrite replacement approval',()
   Object.assign(subject,{currentApprovalConfigSignal:signal(current),currentApprovalInstanceId:2});
   subject.setProcessingState(0,1); subject.updateProgress(99,1); subject.setErrorState('old error',1);
   assert.equal(subject.currentApprovalConfigSignal(),current);
+});
+test('malformed startup error is returned after cleanup instead of entering readiness wait',async()=>{
+  const subject=methods('classes/AppWallet.ts',['startListiningToWalletActions'],{isMalformedKaspaRpcResponseError:()=>true,console:{warn(){}}});
+  const failure=Error('error processing JSON: missing field `id`'); let cleaned=false;
+  Object.assign(subject,{lifecycleGeneration:0,enqueueLifecycle:fn=>fn(),canStart:()=>true,startMonitoring:async()=>{throw failure;},stopMonitoring:async()=>{cleaned=true;}});
+  await assert.rejects(subject.startListiningToWalletActions(),error=>error===failure);
+  assert.equal(cleaned,true);
+});
+test('disposal interrupts monitoring startup and disposes a late-created manager',async()=>{
+  class WalletDisposedError extends Error {}
+  const names=['startListiningToWalletActions','startMonitoring','enqueueLifecycle'];
+  if(read('classes/AppWallet.ts').includes('private async initializeMonitoringManager'))names.push('initializeMonitoringManager');
+  const subject=methods('classes/AppWallet.ts',names,{WalletDisposedError,isMalformedKaspaRpcResponseError:()=>false,console:{warn(){}}});
+  let finish; let disposed=0; let passedSignal;
+  const manager={dispose:async()=>{disposed++;}};
+  Object.assign(subject,{lifecycleGeneration:0,lifecycle:Promise.resolve(),executingAction:false,disposalController:new AbortController(),canStart:()=>!subject.disposalController.signal.aborted,getAddress:()=> 'fixture',stopMonitoring:async()=>{},kaspaNetworkActionsService:{initMempoolTransactionManager:(address,signal)=>{passedSignal=signal;return new Promise(resolve=>{finish=resolve;});}}});
+  const pending=subject.startListiningToWalletActions();
+  await Promise.resolve();
+  subject.disposalController.abort();
+  let timeout;
+  try {
+    await assert.rejects(Promise.race([pending,new Promise((_,reject)=>{timeout=setTimeout(()=>reject(Error('startup did not cancel')),50);})]),WalletDisposedError);
+    assert.equal(passedSignal,subject.disposalController.signal);
+  } finally {
+    clearTimeout(timeout); finish(manager);
+    await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+  }
+  assert.equal(disposed,1);
+});
+test('already-dispatched monitoring startup survives wallet disposal',async()=>{
+  const subject=methods('classes/AppWallet.ts',['initializeMonitoringManager']);
+  const controller=new AbortController(); controller.abort();
+  Object.assign(subject,{executingAction:true,disposalController:controller});
+  const manager={dispose:async()=>assert.fail('running action manager disposed')};
+  assert.equal(await subject.initializeMonitoringManager(async signal=>{assert.equal(signal,undefined);return manager;}),manager);
+});
+test('stale saved wallet selection falls back to loaded wallet; empty data still fails',async()=>{
+  const subject=methods('services/wallet.service.ts',['selectCurrentWalletFromLocalStorageNullsafe'],{localStorage:{getItem:()=> 'stale',removeItem(){}},LOCAL_STORAGE_KEYS:{CURRENT_SELECTED_WALLET:'selected'}});
+  let selected; let loaded=[{getIdWithAccount:()=> 'valid'}];
+  Object.assign(subject,{getWalletByIdAndAccount:()=>undefined,getAllWallets:()=>()=>loaded,currentWalletSignal:signal(undefined),selectCurrentWallet:id=>{selected=id;return loaded.find(w=>w.getIdWithAccount()===id);}});
+  assert.equal(await subject.selectCurrentWalletFromLocalStorageNullsafe(),true);
+  assert.equal(selected,'valid'); loaded=[];
+  assert.equal(await subject.selectCurrentWalletFromLocalStorageNullsafe(),false);
+});
+test('both monitoring manager factories forward cancellation into connection waits',async()=>{
+  const file='services/kaspa-netwrok-services/kaspa-network-transactions-manager.service.ts';
+  const subject=methods(file,['initMempoolTransactionManager','initUtxoProcessorManager']);
+  const controller=new AbortController(); const signals=[];
+  subject.connectAndDo=async(fn,attempts,signal)=>{signals.push(signal);};
+  await subject.initMempoolTransactionManager('fixture',controller.signal);
+  await subject.initUtxoProcessorManager('fixture',controller.signal);
+  assert.deepEqual(signals,[controller.signal,controller.signal]);
+});
+test('Dot.K detail actions have native keyboard controls and accessible names',()=>{
+  const html=read('v2/pages/app/home/assets-lists/l1/asset/dotk-asset/dotk-asset.component.html');
+  assert.ok(/<button[^>]*aria-label="Back to names"[^>]*\(click\)="goBack\(\)"/.test(html));
+  assert.ok(/<button[^>]*aria-label="Open deed in explorer"[^>]*\(click\)="openDeedInExplorer\(\)"/.test(html));
 });

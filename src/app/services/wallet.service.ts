@@ -652,15 +652,12 @@ export class WalletService {
     let walletIdWithAccount = localStorage.getItem(
       LOCAL_STORAGE_KEYS.CURRENT_SELECTED_WALLET,
     );
-    if (!walletIdWithAccount) {
+    if (!walletIdWithAccount || !this.getWalletByIdAndAccount(walletIdWithAccount)) {
       const allWallets = this.getAllWallets();
       if (!allWallets) {
         return false;
       }
-      const len = allWallets()?.length || 0;
-      if (len > 0) {
-        walletIdWithAccount = allWallets()![0].getIdWithAccount();
-      }
+      walletIdWithAccount = allWallets()?.[0]?.getIdWithAccount() ?? null;
     }
     if (!walletIdWithAccount) {
       localStorage.removeItem(LOCAL_STORAGE_KEYS.CURRENT_SELECTED_WALLET);

@@ -1,11 +1,13 @@
 <div class="dotk-page-container flex column full-width gap-16">
   <div class="asset-header flex align-items-center gap-16">
-    <kc-icon
-      [iconClass]="'icon-arrow-left'"
-      [size]="'md'"
+    <button
+      type="button"
+      aria-label="Back to names"
       (click)="goBack()"
-      class="cursor-pointer hover-opacity"
-    />
+      class="dotk-icon-button hover-opacity"
+    >
+      <kc-icon [iconClass]="'icon-arrow-left'" [size]="'md'" />
+    </button>
     <div class="flex align-items-center gap-12">
       <div class="dotk-mark flex align-items-center justify-content-center">
         .K
@@ -86,13 +88,18 @@
               {{ name.deedAddress }}
             </div>
             <app-copy-button [value]="name.deedAddress" [size]="'xs'" />
-            <kc-icon
-              [iconClass]="'icon-link'"
-              [size]="'xs'"
-              [color]="'var(--gray-60)'"
-              class="cursor-pointer hover-opacity"
+            <button
+              type="button"
+              aria-label="Open deed in explorer"
               (click)="openDeedInExplorer()"
-            />
+              class="dotk-icon-button hover-opacity"
+            >
+              <kc-icon
+                [iconClass]="'icon-link'"
+                [size]="'xs'"
+                [color]="'var(--gray-60)'"
+              />
+            </button>
           </div>
         </div>
       </div>

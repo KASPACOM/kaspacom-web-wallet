@@ -158,4 +158,30 @@ describe('AppWallet monitoring lifecycle', () => {
       wallet.waitForWalletToBeReadyForTransactions(),
     ).toBeRejectedWithError(WalletDisposedError);
   });
+  it('propagates malformed RPC startup errors after cleaning its sibling manager', async () => {
+    const mempool = managerFixture();
+    const failure = new Error('error processing JSON: missing field `id`');
+    network.initMempoolTransactionManager.and.resolveTo(mempool);
+    network.initUtxoProcessorManager.and.rejectWith(failure);
+    await expectAsync(wallet.startListiningToWalletActions()).toBeRejectedWith(failure);
+    expect(mempool.dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels startup on disposal and cleans a manager that initializes later', async () => {
+    const initialized = deferred<ReturnType<typeof managerFixture>>();
+    const lateManager = managerFixture();
+    network.initMempoolTransactionManager.and.returnValue(initialized.promise);
+    const started = wallet.startListiningToWalletActions();
+    await Promise.resolve();
+    const rejected = expectAsync(started).toBeRejectedWithError(WalletDisposedError);
+    const disposed = wallet.dispose();
+    await rejected;
+    await disposed;
+    initialized.resolve(lateManager);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(lateManager.dispose).toHaveBeenCalledTimes(1);
+    expect(network.initUtxoProcessorManager).not.toHaveBeenCalled();
+  });
+
 });

@@ -148,3 +148,27 @@ jobs:
         env:
           DIGEST: ${{ needs.publish.outputs.digest }}
         run: bash scripts/ci/deploy-frontend.sh
+
+  qualify-gitops-access:
+    name: Verify existing GitOps access without deployment
+    if: github.event_name == 'workflow_dispatch' && inputs.production_candidate
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Authenticate existing GitOps publisher
+        id: gitops-token
+        uses: actions/create-github-app-token@v1
+        with:
+          owner: KASPACOM
+          repositories: argo-cd
+          app-id: ${{ secrets.ARGO_GH_APP_ID }}
+          private-key: ${{ secrets.ARGO_GH_APP_PRIVATE_KEY }}
+      - name: Verify GitOps repository access
+        uses: actions/checkout@v4
+        with:
+          repository: KASPACOM/argo-cd
+          ref: feat/gcp-staging-20261225
+          token: ${{ steps.gitops-token.outputs.token }}
+          persist-credentials: false

@@ -79,6 +79,9 @@ class BuildRoutingTests(unittest.TestCase):
 
 
 class DeployShellTests(unittest.TestCase):
+    def test_unchanged_release_advances_gitops(self):
+        self.run_release(same_digest=True)
+
     def test_release_and_retry(self):
         self.run_release(reject_once=True)
 
@@ -88,7 +91,7 @@ class DeployShellTests(unittest.TestCase):
     def test_non_main_rejected(self):
         self.run_release(non_main=True)
 
-    def run_release(self, reject_once=False, stale=False, non_main=False):
+    def run_release(self, reject_once=False, stale=False, non_main=False, same_digest=False):
         import os
         import shutil
         import subprocess
@@ -119,6 +122,8 @@ class DeployShellTests(unittest.TestCase):
             git('config','user.email','test@example.invalid',cwd=checkout)
             git('config','user.name','test',cwd=checkout)
             fixture=ReleaseTests();fixture.setUp()
+            if same_digest:
+                fixture.doc["spec"]["template"]["spec"]["initContainers"][0]["image"]=m.IMAGE+"@sha256:"+"b"*64
             manifest=checkout/m.MANIFEST
             manifest.parent.mkdir(parents=True)
             manifest.write_text(fixture.render())

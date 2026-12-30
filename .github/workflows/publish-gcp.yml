@@ -135,10 +135,11 @@ jobs:
         run: python3 scripts/ci/test-frontend-release.py
       - name: Authenticate existing GitOps publisher
         id: gitops-token
-        uses: actions/create-github-app-token@v1
+        uses: actions/create-github-app-token@v2
         with:
           owner: KASPACOM
           repositories: argo-cd
+          permission-contents: write
           app-id: ${{ secrets.ARGO_GH_APP_ID }}
           private-key: ${{ secrets.ARGO_GH_APP_PRIVATE_KEY }}
       - name: Check out GitOps release branch
@@ -163,10 +164,11 @@ jobs:
     steps:
       - name: Authenticate existing GitOps publisher
         id: gitops-token
-        uses: actions/create-github-app-token@v1
+        uses: actions/create-github-app-token@v2
         with:
           owner: KASPACOM
           repositories: argo-cd
+          permission-contents: write
           app-id: ${{ secrets.ARGO_GH_APP_ID }}
           private-key: ${{ secrets.ARGO_GH_APP_PRIVATE_KEY }}
       - name: Verify GitOps repository access

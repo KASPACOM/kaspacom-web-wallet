@@ -190,6 +190,7 @@ export class KaspaNetworkTransactionsManagerService {
 
   async initUtxoProcessorManager(
     address: string,
+    disposalSignal?: AbortSignal,
   ): Promise<UtxoProcessorManager> {
     return await this.connectAndDo(async () => {
       const utxoProcessonManager = new UtxoProcessorManager(
@@ -211,10 +212,10 @@ export class KaspaNetworkTransactionsManagerService {
       }
 
       return utxoProcessonManager;
-    });
+    }, Infinity, disposalSignal);
   }
 
-  async initMempoolTransactionManager(address: string) {
+  async initMempoolTransactionManager(address: string, disposalSignal?: AbortSignal) {
     return await this.connectAndDo(async () => {
       const mempoolManager = new MempoolTransactionManager(
         this.rpcService.getRpc()!,
@@ -237,7 +238,7 @@ export class KaspaNetworkTransactionsManagerService {
       }
 
       return mempoolManager;
-    });
+    }, Infinity, disposalSignal);
   }
 
   // ================================================================

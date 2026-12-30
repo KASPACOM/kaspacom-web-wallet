@@ -41,6 +41,7 @@ export type ApprovalPageResultParams = {
 };
 
 export interface ApprovalFlowConfig {
+  instanceId: number;
   mode: ApprovalDisplayMode;
   action: WalletAction;
   isFromIframe?: boolean;
@@ -174,6 +175,7 @@ export class ApprovalFlowService {
     const mode = this.determineDisplayMode(isFromIframe);
 
     const config: ApprovalFlowConfig = {
+      instanceId: ++this.approvalInstanceCounter,
       mode,
       action,
       isFromIframe,
@@ -186,7 +188,7 @@ export class ApprovalFlowService {
     }
 
     this.currentApprovalConfigSignal.set(config);
-    this.currentApprovalInstanceId = ++this.approvalInstanceCounter;
+    this.currentApprovalInstanceId = config.instanceId;
     this.pendingConfirmationSignal.set(null);
 
     const approvalInstanceId = this.currentApprovalInstanceId;

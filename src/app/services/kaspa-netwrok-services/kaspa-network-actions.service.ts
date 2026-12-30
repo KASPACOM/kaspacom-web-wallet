@@ -129,15 +129,18 @@ export class KaspaNetworkActionsService {
 
   async initUtxoProcessorManager(
     address: string,
+    disposalSignal?: AbortSignal,
   ): Promise<UtxoProcessorManager> {
-    return await this.transactionsManager.initUtxoProcessorManager(address);
+    return await this.transactionsManager.initUtxoProcessorManager(address, disposalSignal);
   }
 
   async initMempoolTransactionManager(
     address: string,
+    disposalSignal?: AbortSignal,
   ): Promise<MempoolTransactionManager> {
     return await this.transactionsManager.initMempoolTransactionManager(
       address,
+      disposalSignal,
     );
   }
 

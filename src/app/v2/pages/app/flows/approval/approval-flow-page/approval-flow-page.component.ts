@@ -2,7 +2,7 @@ import {
   Component,
   computed,
   inject,
-  signal,
+  linkedSignal,
   WritableSignal,
   OnDestroy,
   OnInit,
@@ -135,14 +135,28 @@ export class ApprovalFlowPageComponent implements OnInit, OnDestroy {
     );
   });
 
-  // Form state
+  private approvalInstanceId = computed(() => this.approvalConfig()?.instanceId);
+
+  // Form state belongs to one approval, and survives progress updates only.
   protected currentPriorityFee: WritableSignal<bigint | undefined> =
-    signal(undefined);
+    linkedSignal({
+      source: this.approvalInstanceId,
+      computation: (): bigint | undefined => undefined,
+    });
   protected currentL2PriorityFee: WritableSignal<
     Partial<L2PriorityInfo> | undefined
-  > = signal(undefined);
-  protected additionalParams = signal<Partial<Record<string, boolean>>>({});
-  protected isLoading = signal(false);
+  > = linkedSignal({
+    source: this.approvalInstanceId,
+    computation: (): Partial<L2PriorityInfo> | undefined => undefined,
+  });
+  protected additionalParams = linkedSignal({
+    source: this.approvalInstanceId,
+    computation: (): Partial<Record<string, boolean>> => ({}),
+  });
+  protected isLoading = linkedSignal({
+    source: this.approvalInstanceId,
+    computation: () => false,
+  });
 
   isAvailableForApproval = computed(() => {
     if (this.isLoading()) {

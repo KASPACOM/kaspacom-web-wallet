@@ -1,5 +1,11 @@
 .send-options-container {
     .send-option-card {
         cursor: pointer;
+        text-align: left;
+
+        &:focus-visible {
+            outline: 2px solid var(--kaspa-20);
+            outline-offset: 2px;
+        }
     }
 }

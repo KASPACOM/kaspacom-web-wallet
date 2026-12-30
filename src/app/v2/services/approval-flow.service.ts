@@ -232,11 +232,16 @@ export class ApprovalFlowService {
   /**
    * Updates the flow state to success with transaction result
    */
-  setSuccessState(result: WalletActionResult) {
+  setSuccessState(result: WalletActionResult, onSuccessPresented?: () => void) {
     const config = this.currentApprovalConfigSignal();
     if (config) {
-      // Add a 600ms delay before showing the success page
+      const instanceId = this.currentApprovalInstanceId;
+      // Keep the success transition tied to the approval that produced it.
       setTimeout(() => {
+        if (
+          !this.currentApprovalConfigSignal() ||
+          this.currentApprovalInstanceId !== instanceId
+        ) return;
         const newConfig = {
           ...config,
           state: ApprovalFlowState.SUCCESS,
@@ -252,6 +257,7 @@ export class ApprovalFlowService {
 
         // Emit completion event for components to listen to
         this.completionSignal.set({ success: true, result });
+        onSuccessPresented?.();
       }, 1000);
     }
   }

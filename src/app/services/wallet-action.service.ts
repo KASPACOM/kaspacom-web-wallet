@@ -288,6 +288,7 @@ export class WalletActionService {
     action: WalletAction,
     isFromIframe: boolean = false,
     onActionApproval: undefined | (() => Promise<void>) = undefined,
+    onSuccessPresented?: () => void,
   ): Promise<WalletActionResultWithError & { isUsingV2Flow?: boolean }> {
     const validationResult = await this.validateAction(
       action,
@@ -435,7 +436,7 @@ export class WalletActionService {
 
     if (isUsingV2Flow) {
       // Show success page in the new approval flow
-      this.approvalFlowService.setSuccessState(actionResult.result!);
+      this.approvalFlowService.setSuccessState(actionResult.result!, onSuccessPresented);
     } else {
       // Use iframe success display
       await this.showTransactionResultToUser(

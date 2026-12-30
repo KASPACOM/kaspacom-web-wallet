@@ -582,7 +582,8 @@ export class WalletService {
     const disposal = this.walletCleanup.then(() =>
       this.disposeWallets([...wallets]),
     );
-    this.walletCleanup = disposal;
+    // Report this failure to its caller without poisoning subsequent cleanup.
+    this.walletCleanup = disposal.catch(() => undefined);
     this.allWalletsSignal.set(undefined);
     this.currentWalletSignal.set(undefined);
     await disposal;

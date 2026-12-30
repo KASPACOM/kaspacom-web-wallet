@@ -10,7 +10,7 @@ export const environment: Environment = {
   clarityKey: 'v3s9mm1mn8',
   addressableKey: '2e716db8140e460fa988107810e59824',
   kaspaNetwork: KASPA_NETWORKS.MAINNET,
-  logosUrl: 'https://erc20-logo.s3.us-east-1.amazonaws.com/',
+  logosUrl: 'https://kaspa.com/public-assets/erc20-logo/',
   allowedDomains: ['wallet.kaspa.com'],
   l1Config: {
     shortName: 'Kaspa L1',

@@ -15,6 +15,8 @@ env:
 
 jobs:
   publish:
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
     runs-on: ubuntu-latest
     steps:
       - name: Check out source
@@ -96,3 +98,40 @@ jobs:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: |
           echo "Image: ${IMAGE}@${DIGEST}" >> "$GITHUB_STEP_SUMMARY"
+
+  deploy:
+    name: Deploy production wallet assets
+    if: github.ref == 'refs/heads/main'
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: frontend-production-release
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install release parser
+        run: python3 -m pip install PyYAML==6.0.2
+      - name: Validate scoped image updater
+        run: python3 scripts/ci/test-frontend-release.py
+      - name: Authenticate existing GitOps publisher
+        id: gitops-token
+        uses: actions/create-github-app-token@v1
+        with:
+          owner: KASPACOM
+          repositories: argo-cd
+          app-id: ${{ secrets.ARGO_GH_APP_ID }}
+          private-key: ${{ secrets.ARGO_GH_APP_PRIVATE_KEY }}
+      - name: Check out GitOps release branch
+        uses: actions/checkout@v4
+        with:
+          repository: KASPACOM/argo-cd
+          ref: feat/gcp-staging-20261225
+          token: ${{ steps.gitops-token.outputs.token }}
+          path: gitops
+      - name: Update this application's asset digest
+        env:
+          DIGEST: ${{ needs.publish.outputs.digest }}
+        run: bash scripts/ci/deploy-frontend.sh

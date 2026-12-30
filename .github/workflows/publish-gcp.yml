@@ -4,6 +4,11 @@ on:
   push:
     branches: [develop, main]
   workflow_dispatch:
+    inputs:
+      production_candidate:
+        description: Build production assets without deploying (qualification only)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -35,13 +40,24 @@ jobs:
           CI: 'true'
 
       - name: Build branch assets
+        env:
+          PRODUCTION_CANDIDATE: ${{ github.event_name == 'workflow_dispatch' && inputs.production_candidate }}
         run: |
+          if [[ "$PRODUCTION_CANDIDATE" == true ]]; then
+            node scripts/write-build-release.mjs && npx ng build
+            suffix=prod
+          else
           case "$GITHUB_REF_NAME" in
             develop) node scripts/write-build-release.mjs && npx ng build --configuration development ; suffix=dev ;;
             main) node scripts/write-build-release.mjs && npx ng build ; suffix=prod ;;
             *) echo "Unsupported branch: $GITHUB_REF_NAME" >&2; exit 1 ;;
           esac
+          fi
           echo "GAR_IMAGE=${GAR_ROOT}/web-wallet-${suffix}" >> "$GITHUB_ENV"
+
+      - name: Verify production asset contract
+        if: github.ref == 'refs/heads/main' || inputs.production_candidate
+        run: python3 scripts/ci/check-production-assets.py
 
       - name: Prepare static image
         run: |
@@ -101,13 +117,10 @@ jobs:
 
   deploy:
     name: Deploy production wallet assets
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && !inputs.production_candidate
     needs: publish
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    concurrency:
-      group: frontend-production-release
-      cancel-in-progress: false
     permissions:
       contents: read
     steps:

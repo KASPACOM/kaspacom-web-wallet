@@ -27,3 +27,5 @@ jobs:
           CI: 'true'
       - name: Build production assets
         run: node scripts/write-build-release.mjs && npx ng build
+      - name: Verify production asset contract
+        run: python3 scripts/ci/check-production-assets.py

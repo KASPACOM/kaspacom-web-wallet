@@ -4,6 +4,11 @@ on:
   push:
     branches: [develop, main]
   workflow_dispatch:
+    inputs:
+      production_candidate:
+        description: Build production assets without deploying (qualification only)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -15,6 +20,8 @@ env:
 
 jobs:
   publish:
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
     runs-on: ubuntu-latest
     steps:
       - name: Check out source
@@ -33,13 +40,24 @@ jobs:
           CI: 'true'
 
       - name: Build branch assets
+        env:
+          PRODUCTION_CANDIDATE: ${{ github.event_name == 'workflow_dispatch' && inputs.production_candidate }}
         run: |
+          if [[ "$PRODUCTION_CANDIDATE" == true ]]; then
+            node scripts/write-build-release.mjs && npx ng build
+            suffix=prod
+          else
           case "$GITHUB_REF_NAME" in
             develop) node scripts/write-build-release.mjs && npx ng build --configuration development ; suffix=dev ;;
             main) node scripts/write-build-release.mjs && npx ng build ; suffix=prod ;;
             *) echo "Unsupported branch: $GITHUB_REF_NAME" >&2; exit 1 ;;
           esac
+          fi
           echo "GAR_IMAGE=${GAR_ROOT}/web-wallet-${suffix}" >> "$GITHUB_ENV"
+
+      - name: Verify production asset contract
+        if: github.ref == 'refs/heads/main' || inputs.production_candidate
+        run: python3 scripts/ci/check-production-assets.py
 
       - name: Prepare static image
         run: |
@@ -96,3 +114,61 @@ jobs:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: |
           echo "Image: ${IMAGE}@${DIGEST}" >> "$GITHUB_STEP_SUMMARY"
+
+  deploy:
+    name: Deploy production wallet assets
+    if: github.ref == 'refs/heads/main' && !inputs.production_candidate
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install release parser
+        run: python3 -m pip install PyYAML==6.0.2
+      - name: Validate scoped image updater
+        run: python3 scripts/ci/test-frontend-release.py
+      - name: Authenticate existing GitOps publisher
+        id: gitops-token
+        uses: actions/create-github-app-token@v1
+        with:
+          owner: KASPACOM
+          repositories: argo-cd
+          app-id: ${{ secrets.ARGO_GH_APP_ID }}
+          private-key: ${{ secrets.ARGO_GH_APP_PRIVATE_KEY }}
+      - name: Check out GitOps release branch
+        uses: actions/checkout@v4
+        with:
+          repository: KASPACOM/argo-cd
+          ref: feat/gcp-staging-20261225
+          token: ${{ steps.gitops-token.outputs.token }}
+          path: gitops
+      - name: Update this application's asset digest
+        env:
+          DIGEST: ${{ needs.publish.outputs.digest }}
+        run: bash scripts/ci/deploy-frontend.sh
+
+  qualify-gitops-access:
+    name: Verify existing GitOps access without deployment
+    if: github.event_name == 'workflow_dispatch' && inputs.production_candidate
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Authenticate existing GitOps publisher
+        id: gitops-token
+        uses: actions/create-github-app-token@v1
+        with:
+          owner: KASPACOM
+          repositories: argo-cd
+          app-id: ${{ secrets.ARGO_GH_APP_ID }}
+          private-key: ${{ secrets.ARGO_GH_APP_PRIVATE_KEY }}
+      - name: Verify GitOps repository access
+        uses: actions/checkout@v4
+        with:
+          repository: KASPACOM/argo-cd
+          ref: feat/gcp-staging-20261225
+          token: ${{ steps.gitops-token.outputs.token }}
+          persist-credentials: false

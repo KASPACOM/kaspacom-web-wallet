@@ -1,0 +1,31 @@
+name: Frontend release checks
+on:
+  pull_request:
+    branches: [develop, main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install release parser
+        run: python3 -m pip install PyYAML==6.0.2
+      - run: python3 scripts/ci/test-frontend-release.py
+      - run: bash -n scripts/ci/deploy-frontend.sh
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Install application dependencies
+        run: npm install
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CI: 'true'
+      - name: Build production assets
+        run: node scripts/write-build-release.mjs && npx ng build
+      - name: Verify production asset contract
+        run: python3 scripts/ci/check-production-assets.py

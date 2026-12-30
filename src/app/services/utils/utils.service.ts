@@ -108,7 +108,7 @@ export class UtilsService {
       }
     }
     const defaultUrl = isMetamask
-      ? `https://erc20-logo-dev.s3.eu-central-1.amazonaws.com/0x9b9e99f875f2c03051546d494e3f49cc1d878acc.png`
+      ? `${this.logosUrl}0x9b9e99f875f2c03051546d494e3f49cc1d878acc.png`
       : '';
 
     const addressUrl = `${this.logosUrl}${address.toLowerCase()}.png`;

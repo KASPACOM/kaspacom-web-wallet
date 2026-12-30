@@ -4,9 +4,9 @@ import { PRODUCTION_L1_NETWORKS } from './l1-network-configurations';
 
 export const environment: Environment = {
   isProduction: true,
-  consentScriptUrl: 'https://dev.kaspa.com/js/modules/kaspa-consent.min.js',
-  consentCssUrl: 'https://dev.kaspa.com/css/consent.min.css',
-  logosUrl: 'https://erc20-logo-dev.s3.eu-central-1.amazonaws.com/',
+  consentScriptUrl: 'https://wallet.kaspa.com/js/modules/kaspa-consent.min.js',
+  consentCssUrl: 'https://wallet.kaspa.com/css/consent.min.css',
+  logosUrl: 'https://kaspa.com/public-assets/erc20-logo/',
   kaspaNetwork: KASPA_NETWORKS.MAINNET,
   allowedDomains: ['wallet.kaspa.com'],
   l1Config: {

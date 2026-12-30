@@ -4,16 +4,37 @@ import { environment } from "../../../environments/environment";
 
 export class BaseEthereumProvider {
   protected etherProvider: ethers.JsonRpcProvider;
+  private readonly balanceReadProviders = new Set<ethers.JsonRpcProvider>();
+  private disconnected = false;
   constructor(protected config: EIP1193ProviderChain) {
+    if (!config.rpcUrls.length) {
+      throw new Error('EVM chain has no RPC URLs configured');
+    }
     const additionalOptions: ethers.JsonRpcApiProviderOptions = {
       batchMaxCount: environment.isProduction ? 100 : 1,
     };
 
 
-    this.etherProvider = new ethers.JsonRpcProvider(config.rpcUrls[0], {
-      name: config.chainName,
-      chainId: parseInt(config.chainId, 16),
-    }, additionalOptions);
+    this.etherProvider = this.createProvider(
+      config.rpcUrls[0],
+      additionalOptions,
+    );
+  }
+
+  protected createProvider(
+    rpcUrl: string,
+    options: ethers.JsonRpcApiProviderOptions = {
+      batchMaxCount: environment.isProduction ? 100 : 1,
+    },
+  ): ethers.JsonRpcProvider {
+    return new ethers.JsonRpcProvider(
+      rpcUrl,
+      {
+        name: this.config.chainName,
+        chainId: parseInt(this.config.chainId, 16),
+      },
+      options,
+    );
   }
 
   getChainWallet(privateKey: string): ethers.Wallet {
@@ -21,7 +42,44 @@ export class BaseEthereumProvider {
   }
 
   async getWalletBalance(address: string): Promise<bigint> {
-    return await this.etherProvider.getBalance(address);
+    const attempts = 3;
+    let lastError: unknown;
+
+    let readProvider = this.etherProvider;
+    try {
+      for (let attempt = 0; attempt < attempts; attempt++) {
+        if (this.disconnected) throw new Error('EVM provider disconnected');
+        try {
+          return await readProvider.getBalance(address);
+        } catch (error) {
+          lastError = error;
+          if (attempt + 1 < attempts) {
+            await new Promise((resolve) =>
+              setTimeout(resolve, 250 * Math.pow(2, attempt)),
+            );
+            if (this.disconnected) throw new Error('EVM provider disconnected');
+            if (readProvider !== this.etherProvider) {
+              this.balanceReadProviders.delete(readProvider);
+              readProvider.destroy();
+            }
+            // Retry providers belong only to this read. Transactions and
+            // borrowed wallets keep the shared provider for their lifetime.
+            readProvider = this.createProvider(
+              this.config.rpcUrls[(attempt + 1) % this.config.rpcUrls.length],
+            );
+            this.balanceReadProviders.add(readProvider);
+          }
+        }
+      }
+      throw new EvmRpcReadError(
+        'eth_getBalance',
+        this.config.chainId,
+        attempts,
+        lastError,
+      );
+    } finally {
+      if (this.balanceReadProviders.delete(readProvider)) readProvider.destroy();
+    }
   }
 
   async submitTransaction(transaction: string): Promise<string> {
@@ -96,6 +154,21 @@ export class BaseEthereumProvider {
   }
 
   disconnect(): void {
+    this.disconnected = true;
+    for (const provider of this.balanceReadProviders) provider.destroy();
+    this.balanceReadProviders.clear();
     this.etherProvider.destroy();
+  }
+}
+
+export class EvmRpcReadError extends Error {
+  constructor(
+    readonly method: string,
+    readonly chainId: string,
+    readonly attempts: number,
+    readonly originalError: unknown,
+  ) {
+    super(`${method} failed after ${attempts} attempts`);
+    this.name = 'EvmRpcReadError';
   }
 }

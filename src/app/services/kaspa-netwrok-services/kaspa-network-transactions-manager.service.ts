@@ -46,12 +46,18 @@ import {
   MAX_TRANSACTION_FEE,
   MINIMAL_AMOUNT_TO_SEND,
 } from './kaspa-network-actions.service';
-import { AppWallet } from '../../classes/AppWallet';
+import { AppWallet, WalletDisposedError } from '../../classes/AppWallet';
 import { CommitRevealActionTransactions } from '../../types/kaspa-network/commit-reveal-action-transactions.interface';
 import { MempoolTransactionManager } from '../../classes/MempoolTransactionManager';
 import { keccak256, TransactionRequest } from 'ethers';
 import { EtherService } from '../etherium-services/ether.service';
 import { KaspaWalletMnemonicActionsService } from './kaspa-wallet-mnemonic-actions.service';
+import * as Sentry from '@sentry/angular';
+import {
+  annotateKaspaRpcError,
+  getKaspaRpcErrorContext,
+  isMalformedKaspaRpcResponseError,
+} from '../../observability/kaspa-rpc-errors';
 
 const MIN_TRANSACTION_FEE = 1817n;
 export const SUBMIT_REVEAL_MIN_UTXO_AMOUNT = 300000000n;
@@ -89,15 +95,59 @@ export class KaspaNetworkTransactionsManagerService {
     KaspaWalletMnemonicActionsService,
   );
 
+  private readonly handleRpcError = (
+    error: unknown,
+    method: string,
+    handled: boolean,
+  ): Error => {
+    const annotatedError = annotateKaspaRpcError(
+      error,
+      getKaspaRpcErrorContext(error) ?? {
+        rpc_method: method,
+        ...this.rpcService.getSafeRpcContext(),
+      },
+    );
+
+    if (handled && isMalformedKaspaRpcResponseError(annotatedError)) {
+      Sentry.captureException(annotatedError);
+    }
+
+    return annotatedError;
+  };
+
   async connectAndDo<T>(
     fn: () => Promise<T>,
     attempts: number = Infinity,
+    disposalSignal?: AbortSignal,
   ): Promise<T> {
-    await this.utils.retryOnError(async () => {
-      await this.connectionManager.waitForConnection();
-    }, attempts);
-
+    await this.utils.retryOnError(
+      () => this.waitForConnection(disposalSignal),
+      attempts,
+      1000,
+      false,
+      () => disposalSignal?.aborted === true,
+    );
+    if (disposalSignal?.aborted) throw new WalletDisposedError();
     return await fn();
+  }
+
+  private async waitForConnection(disposalSignal?: AbortSignal): Promise<void> {
+    if (!disposalSignal) return this.connectionManager.waitForConnection();
+    if (disposalSignal.aborted) throw new WalletDisposedError();
+    let onDisposed!: () => void;
+    const canceled = new Promise<never>((_, reject) => {
+      onDisposed = () => reject(new WalletDisposedError());
+      disposalSignal.addEventListener('abort', onDisposed, { once: true });
+    });
+    try {
+      // Cancel only this waiter. The RPC connection belongs to other wallets too.
+      await Promise.race([
+        this.connectionManager.waitForConnection(),
+        canceled,
+      ]);
+    } finally {
+      disposalSignal.removeEventListener('abort', onDisposed);
+    }
   }
 
   getConnectionStatusSignal(): Signal<RpcConnectionStatus> {
@@ -140,31 +190,55 @@ export class KaspaNetworkTransactionsManagerService {
 
   async initUtxoProcessorManager(
     address: string,
+    disposalSignal?: AbortSignal,
   ): Promise<UtxoProcessorManager> {
     return await this.connectAndDo(async () => {
       const utxoProcessonManager = new UtxoProcessorManager(
         this.rpcService.getRpc()!,
         this.rpcService.getNetwork(),
         address,
+        this.handleRpcError,
       );
 
-      await utxoProcessonManager.init();
+      try {
+        await utxoProcessonManager.init();
+      } catch (error) {
+        try {
+          await utxoProcessonManager.dispose();
+        } catch (cleanupError) {
+          console.warn('Failed to clean up UTXO initialization', cleanupError);
+        }
+        throw this.handleRpcError(error, 'utxoManager.init', true);
+      }
 
       return utxoProcessonManager;
-    });
+    }, Infinity, disposalSignal);
   }
 
-  async initMempoolTransactionManager(address: string) {
+  async initMempoolTransactionManager(address: string, disposalSignal?: AbortSignal) {
     return await this.connectAndDo(async () => {
       const mempoolManager = new MempoolTransactionManager(
         this.rpcService.getRpc()!,
         address,
+        this.handleRpcError,
       );
 
-      await mempoolManager.init();
+      try {
+        await mempoolManager.init();
+      } catch (error) {
+        try {
+          await mempoolManager.dispose();
+        } catch (cleanupError) {
+          console.warn(
+            'Failed to clean up mempool initialization',
+            cleanupError,
+          );
+        }
+        throw this.handleRpcError(error, 'mempoolManager.init', true);
+      }
 
       return mempoolManager;
-    });
+    }, Infinity, disposalSignal);
   }
 
   // ================================================================
@@ -397,7 +471,9 @@ export class KaspaNetworkTransactionsManagerService {
     transactionOptions: DoTransactionOptions = {},
   ) {
     if (!transactionOptions.estimateOnly) {
-      await wallet.waitForWalletToBeReadyForTransactions();
+      await wallet.waitForWalletToBeReadyForTransactions({
+        finishingDispatchedAction: true,
+      });
     }
 
     const commitUtxos = await this.connectAndDo<IGetUtxosByAddressesResponse>(
@@ -1131,9 +1207,19 @@ export class KaspaNetworkTransactionsManagerService {
 
   async getWalletUtxos(address: string): Promise<UtxoEntryReference[]> {
     return await this.connectAndDo(async () => {
-      const utxos = await this.rpcService.getRpc()!.getUtxosByAddresses({
-        addresses: [address],
-      });
+      let utxos: IGetUtxosByAddressesResponse;
+      try {
+        utxos = await this.rpcService.getRpc()!.getUtxosByAddresses({
+          addresses: [address],
+        });
+      } catch (error) {
+        const annotatedError = this.handleRpcError(
+          error,
+          'getUtxosByAddresses',
+          true,
+        );
+        throw annotatedError;
+      }
 
       return utxos.entries;
     });

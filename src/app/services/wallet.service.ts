@@ -19,12 +19,12 @@ import { KasplexKrc20Service } from './kasplex-api/kasplex-api.service';
 import { firstValueFrom } from 'rxjs';
 import { UtilsHelper } from './utils.service';
 import { RpcConnectionStatus } from '../types/kaspa-network/rpc-connection-status.enum';
-import { cloneDeep } from 'lodash';
 import { EthereumWalletChainManager } from './etherium-services/etherium-wallet-chain.manager';
 import { KaspaNetworkConnectionManagerService } from './kaspa-netwrok-services/kaspa-network-connection-manager.service';
 import { KaspaWalletMnemonicActionsService } from './kaspa-netwrok-services/kaspa-wallet-mnemonic-actions.service';
 import { MonitorService } from './monitor.service';
 import { KaspaL1NetworkService } from './kaspa-netwrok-services/kaspa-l1-network.service';
+import { assertUsableWalletData } from './wallet-data-state';
 
 export enum VIEW_METHOD {
   L1 = 'l1',
@@ -49,10 +49,120 @@ export class WalletService {
   private readonly monitorService = inject(MonitorService);
   private readonly kaspaL1NetworkService = inject(KaspaL1NetworkService);
 
-  private currentWalletSignal = signal<AppWallet | undefined>(undefined);
+  private currentWalletSignal = signal<AppWallet | undefined>(undefined, {
+    equal: () => false,
+  });
+  private monitoringTransition: Promise<void> = Promise.resolve();
+  private walletCleanup: Promise<void> = Promise.resolve();
+  // Bounded by currently running action queues, independent of UI/storage refs.
+  private readonly actionMonitoringOwners = new Map<string, AppWallet>();
+
+  claimActionMonitoringOwner(wallet: AppWallet): void {
+    const id = wallet.getIdWithAccount();
+    const previous = this.actionMonitoringOwners.get(id);
+    if (previous && previous !== wallet) {
+      throw new Error('Another wallet owner is still finishing actions');
+    }
+    this.actionMonitoringOwners.set(id, wallet);
+  }
+
+  getActionMonitoringOwners(): AppWallet[] {
+    return [...this.actionMonitoringOwners.values()];
+  }
+
+  async releaseActionMonitoringOwner(wallet: AppWallet): Promise<void> {
+    const id = wallet.getIdWithAccount();
+    if (this.actionMonitoringOwners.get(id) !== wallet) return;
+    this.actionMonitoringOwners.delete(id);
+    const selected = this.getCurrentWallet();
+    if (selected && selected !== wallet && selected.getIdWithAccount() === id) {
+      // Old address subscriptions are gone before the replacement can subscribe.
+      await this.updateWalletMonitoring([selected], true);
+    }
+  }
+
+  private queueMonitoring(operation: () => Promise<void>): Promise<void> {
+    const result = this.monitoringTransition.then(operation);
+    this.monitoringTransition = result.catch(() => undefined);
+    return result;
+  }
+
+  async updateWalletMonitoring(
+    wallets: AppWallet[],
+    connected: boolean,
+  ): Promise<void> {
+    // Invalidate pending starts immediately, even while a selection is in flight.
+    if (!connected) {
+      const stopped = wallets.map((wallet) =>
+        wallet.stopListiningToWalletActions(),
+      );
+      const settled = Promise.allSettled(stopped);
+      await this.queueMonitoring(async () =>
+        this.checkCleanupResults(await settled),
+      );
+      return;
+    }
+    await this.queueMonitoring(async () => {
+      const results = await Promise.allSettled(
+        wallets
+          .filter((wallet) => {
+            const owner = this.actionMonitoringOwners.get(
+              wallet.getIdWithAccount(),
+            );
+            return (
+              (!owner || owner === wallet) &&
+              (wallet === this.getCurrentWallet() || wallet.isCurrentlyActive())
+            );
+          })
+          .map((wallet) => wallet.startListiningToWalletActions()),
+      );
+      this.checkCleanupResults(results);
+    });
+  }
+
+  private checkCleanupResults(results: PromiseSettledResult<unknown>[]): void {
+    for (const result of results) {
+      if (result.status === 'rejected') throw result.reason;
+    }
+  }
+
+  private async disposeWallets(wallets: AppWallet[]): Promise<void> {
+    const results = await Promise.allSettled(
+      wallets.map((wallet) => wallet.dispose()),
+    );
+    this.checkCleanupResults(results);
+  }
+
+  private async cleanupDeletedWallets(
+    wallets: AppWallet[],
+    shouldEvict: (wallet: AppWallet) => boolean,
+  ): Promise<void> {
+    const errors: unknown[] = [];
+    const selected = this.getCurrentWallet();
+    if (selected && shouldEvict(selected)) {
+      try {
+        await this.deselectCurrentWallet();
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    try {
+      await this.disposeWallets(wallets);
+    } catch (error) {
+      errors.push(error);
+    } finally {
+      this.allWalletsSignal.update(
+        (current) => current?.filter((wallet) => !shouldEvict(wallet)) ?? [],
+      );
+    }
+    if (errors.length) {
+      throw new AggregateError(errors, 'Failed to fully clean up deleted wallet');
+    }
+  }
   private allWalletsSignal = signal<AppWallet[] | undefined>(undefined);
   private isL2DisplaySignal: WritableSignal<boolean>;
   private isWalletLoaded = false;
+  private walletGeneration = 0;
 
   constructor() {
     let isL2View =
@@ -298,17 +408,12 @@ export class WalletService {
       };
     }
 
-    this.allWalletsSignal.update((oldValue) => {
-      return (
-        oldValue?.filter(
-          (wallet) =>
-            !(
-              wallet.getId() == appWallet.getId() &&
-              wallet.getDerivedPath() == appWallet.getDerivedPath()
-            ),
-        ) || []
-      );
-    });
+    await this.cleanupDeletedWallets(
+      [appWallet],
+      (wallet) =>
+        wallet.getId() === appWallet.getId() &&
+        wallet.getDerivedPath() === appWallet.getDerivedPath(),
+    );
     return {
       success: true,
     };
@@ -335,11 +440,15 @@ export class WalletService {
         walletsData,
       );
 
-    this.allWalletsSignal.update((oldValue) => {
-      return (
-        oldValue?.filter((wallet) => wallet.getId() !== appWallet.getId()) || []
-      );
-    });
+    if (!result) {
+      return false;
+    }
+    await this.cleanupDeletedWallets(
+      (this.allWalletsSignal() ?? []).filter(
+        (wallet) => wallet.getId() === appWallet.getId(),
+      ),
+      (wallet) => wallet.getId() === appWallet.getId(),
+    );
 
     return result;
   }
@@ -410,44 +519,75 @@ export class WalletService {
    * This should only be used during onboarding when new wallets are created
    */
   async forceReloadWallets(loadBalance: boolean = false): Promise<void> {
-    this.isWalletLoaded = true;
-
+    const generation = ++this.walletGeneration;
     const walletsData = await this.passwordManagerService.getUserData();
+    if (generation !== this.walletGeneration) return;
+    assertUsableWalletData(walletsData);
+    await this.clearWallets();
+    if (generation !== this.walletGeneration) return;
 
-    const allWallets = [];
+    const allWallets: AppWallet[] = [];
 
-    for (const wallet of walletsData.wallets) {
-      if (wallet.accounts && wallet.accounts.length) {
-        for (const walletAccount of wallet.accounts) {
+    try {
+      for (const wallet of walletsData.wallets) {
+        if (wallet.accounts && wallet.accounts.length) {
+          for (const walletAccount of wallet.accounts) {
+            allWallets.push(
+              this.createAppWalletFromSavedWalletData(
+                wallet,
+                loadBalance,
+                walletAccount,
+              ),
+            );
+          }
+        } else {
           allWallets.push(
             this.createAppWalletFromSavedWalletData(
               wallet,
               loadBalance,
-              walletAccount,
+              undefined,
             ),
           );
         }
-      } else {
-        allWallets.push(
-          this.createAppWalletFromSavedWalletData(
-            wallet,
-            loadBalance,
-            undefined,
-          ),
+      }
+    } catch (error) {
+      try {
+        await this.disposeWallets(allWallets);
+      } catch (cleanupError) {
+        console.warn(
+          'Failed to clean up partially loaded wallets',
+          cleanupError,
         );
       }
+      throw error;
     }
-
     this.allWalletsSignal.set(allWallets);
+    this.isWalletLoaded = true;
   }
 
   /**
    * Reset the wallet loading state - only for testing or emergency situations
    */
-  resetWalletLoadingState(): void {
+  async resetWalletLoadingState(): Promise<void> {
+    this.walletGeneration++;
+    await this.clearWallets();
+  }
+
+  private async clearWallets(): Promise<void> {
+    const wallets = new Set(this.allWalletsSignal() ?? []);
+    if (this.currentWalletSignal()) wallets.add(this.currentWalletSignal()!);
     this.isWalletLoaded = false;
+    // Keep every in-flight cleanup in the chain, including after clearing the
+    // published refs, so a newer reload cannot publish over a live old owner.
+    const disposal = this.walletCleanup.then(() =>
+      this.disposeWallets([...wallets]),
+    );
+    // Report this failure to its caller without poisoning subsequent cleanup.
+    this.walletCleanup = disposal.catch(() => undefined);
     this.allWalletsSignal.set(undefined);
     this.currentWalletSignal.set(undefined);
+    await disposal;
+    await this.monitoringTransition;
   }
 
   getAllWallets(loadBalance: boolean = false): Signal<AppWallet[] | undefined> {
@@ -508,21 +648,24 @@ export class WalletService {
     return wallet;
   }
 
-  async selectCurrentWalletFromLocalStorageNullsafe(): Promise<void> {
+  async selectCurrentWalletFromLocalStorageNullsafe(): Promise<boolean> {
     let walletIdWithAccount = localStorage.getItem(
       LOCAL_STORAGE_KEYS.CURRENT_SELECTED_WALLET,
     );
-    if (!walletIdWithAccount) {
+    if (!walletIdWithAccount || !this.getWalletByIdAndAccount(walletIdWithAccount)) {
       const allWallets = this.getAllWallets();
       if (!allWallets) {
-        return;
+        return false;
       }
-      const len = allWallets()?.length || 0;
-      if (len > 0) {
-        walletIdWithAccount = allWallets()![0].getIdWithAccount();
-      }
+      walletIdWithAccount = allWallets()?.[0]?.getIdWithAccount() ?? null;
     }
-    this.selectCurrentWallet(walletIdWithAccount!);
+    if (!walletIdWithAccount) {
+      localStorage.removeItem(LOCAL_STORAGE_KEYS.CURRENT_SELECTED_WALLET);
+      this.currentWalletSignal.set(undefined);
+      return false;
+    }
+
+    return this.selectCurrentWallet(walletIdWithAccount) !== undefined;
   }
 
   async selectCurrentWalletFromLocalStorage(): Promise<void> {
@@ -538,7 +681,9 @@ export class WalletService {
     }
 
     if (this.currentWalletSignal()) {
-      this.deselectCurrentWallet();
+      void this.deselectCurrentWallet().catch((error) => {
+        console.warn('Failed to stop deselected wallet monitoring', error);
+      });
     }
 
     this.currentWalletSignal.set(
@@ -558,7 +703,12 @@ export class WalletService {
       this.kaspaConnectionManagerService.getConnectionStatusSignal()() ==
       RpcConnectionStatus.CONNECTED
     ) {
-      this.getCurrentWallet()?.startListiningToWalletActions();
+      const selectedWallet = this.getCurrentWallet()!;
+      void this.updateWalletMonitoring([selectedWallet], true).catch(
+        (error) => {
+          console.warn('Failed to start selected wallet monitoring', error);
+        },
+      );
     }
 
     return this.currentWalletSignal();
@@ -573,21 +723,24 @@ export class WalletService {
   }
 
   async deselectCurrentWallet(): Promise<void> {
-    if (this.currentWalletSignal()) {
-      localStorage.removeItem(LOCAL_STORAGE_KEYS.CURRENT_SELECTED_WALLET);
-
-      if (!this.currentWalletSignal()?.isCurrentlyActive()) {
-        this.currentWalletSignal()?.stopListiningToWalletActions();
-      }
-
-      this.currentWalletSignal.set(undefined);
+    const wallet = this.currentWalletSignal();
+    if (!wallet) return;
+    localStorage.removeItem(LOCAL_STORAGE_KEYS.CURRENT_SELECTED_WALLET);
+    this.currentWalletSignal.set(undefined);
+    if (!wallet.isCurrentlyActive()) {
+      // Request stop before awaiting so a pending start is immediately invalidated.
+      const stopped = wallet.stopListiningToWalletActions();
+      const settled = Promise.allSettled([stopped]);
+      await this.queueMonitoring(async () =>
+        this.checkCleanupResults(await settled),
+      );
     }
   }
 
   async logout(): Promise<void> {
     this.passwordManagerService.clearPassword();
-    await this.deselectCurrentWallet();
-    this.isWalletLoaded = false;
+    localStorage.removeItem(LOCAL_STORAGE_KEYS.CURRENT_SELECTED_WALLET);
+    await this.resetWalletLoadingState();
   }
 
   async getAllAvailableAssetsForCurrentWallet(): Promise<TransferableAsset[]> {
@@ -649,7 +802,7 @@ export class WalletService {
       const currentWallet = this.currentWalletSignal();
       if (currentWallet && walletData.id === currentWallet.getId()) {
         currentWallet?.setName(walletData.name);
-        this.currentWalletSignal.set(cloneDeep(currentWallet));
+        this.currentWalletSignal.set(currentWallet);
       }
 
       // Update all wallet instances in allWalletsSignal
@@ -658,7 +811,7 @@ export class WalletService {
         return wallets.map((w) => {
           if (w.getId() === walletData.id) {
             w.setName(walletData.name);
-            return cloneDeep(w);
+            return w;
           }
           return w;
         });
@@ -703,7 +856,7 @@ export class WalletService {
       currentWallet.getIdWithAccount() === wallet.getIdWithAccount()
     ) {
       currentWallet.setAccountName(newName);
-      this.currentWalletSignal.set(cloneDeep(currentWallet));
+      this.currentWalletSignal.set(currentWallet);
     }
 
     this.allWalletsSignal.update((wallets) => {
@@ -717,7 +870,7 @@ export class WalletService {
           existingWallet.getDerivedPath() === wallet.getDerivedPath()
         ) {
           existingWallet.setAccountName(newName);
-          return cloneDeep(existingWallet);
+          return existingWallet;
         }
 
         return existingWallet;

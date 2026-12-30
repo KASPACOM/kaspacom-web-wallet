@@ -58,4 +58,20 @@
       </div>
     </div>
   </div>
+
+  <button
+    type="button"
+    class="send-option-card card-0 card-hover flex full-width align-items-center justify-content-between p-16 cursor-pointer"
+    (click)="dotkClick.emit()"
+  >
+    <span class="send-option-card__info flex align-items-center gap-16">
+      <krc20-token-logo [ticker]="'.K'" [size]="'lg'" />
+      <span class="flex column gap-4">
+        <span class="text-gray-90 typo-text-2">Dot.K</span>
+        <span class="text-gray-60 typo-text-1">
+          Send a .k name to another wallet address
+        </span>
+      </span>
+    </span>
+  </button>
 </div>

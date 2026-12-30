@@ -2,7 +2,7 @@ import {
   Component,
   computed,
   inject,
-  signal,
+  linkedSignal,
   WritableSignal,
   OnDestroy,
   OnInit,
@@ -19,7 +19,10 @@ import {
 import { WalletService } from '../../../../../../services/wallet.service';
 import { ReviewActionDataService } from '../../../../../../services/action-info-services/review-action-data.service';
 import { WalletActionType } from '../../../../../../types/wallet-action';
-import { InputFieldType } from '../../../../../../types/action-display.type';
+import {
+  areRequiredAcknowledgementsAccepted,
+  InputFieldType,
+} from '../../../../../../types/action-display.type';
 import {
   EIP1193RequestPayload,
   EIP1193RequestType,
@@ -90,6 +93,13 @@ export class ApprovalFlowPageComponent implements OnInit, OnDestroy {
       return false;
     }
 
+    if (
+      config.action.type === WalletActionType.SIGN_PSKT_TRANSACTION &&
+      config.action.data.dotkTransfer
+    ) {
+      return false;
+    }
+
     if (config.action.type === WalletActionType.EIP1193_PROVIDER_REQUEST) {
       const actionData = config.action
         .data as EIP1193RequestPayload<EIP1193RequestType>;
@@ -125,14 +135,28 @@ export class ApprovalFlowPageComponent implements OnInit, OnDestroy {
     );
   });
 
-  // Form state
+  private approvalInstanceId = computed(() => this.approvalConfig()?.instanceId);
+
+  // Form state belongs to one approval, and survives progress updates only.
   protected currentPriorityFee: WritableSignal<bigint | undefined> =
-    signal(undefined);
+    linkedSignal({
+      source: this.approvalInstanceId,
+      computation: (): bigint | undefined => undefined,
+    });
   protected currentL2PriorityFee: WritableSignal<
     Partial<L2PriorityInfo> | undefined
-  > = signal(undefined);
-  protected additionalParams: { [key: string]: any } = {};
-  protected isLoading = signal(false);
+  > = linkedSignal({
+    source: this.approvalInstanceId,
+    computation: (): Partial<L2PriorityInfo> | undefined => undefined,
+  });
+  protected additionalParams = linkedSignal({
+    source: this.approvalInstanceId,
+    computation: (): Partial<Record<string, boolean>> => ({}),
+  });
+  protected isLoading = linkedSignal({
+    source: this.approvalInstanceId,
+    computation: () => false,
+  });
 
   isAvailableForApproval = computed(() => {
     if (this.isLoading()) {
@@ -149,6 +173,15 @@ export class ApprovalFlowPageComponent implements OnInit, OnDestroy {
     if (
       this.isActionHasL2PriorityFee() &&
       !this.isL2PriorityFieldsHasBeenFilled()
+    ) {
+      return false;
+    }
+
+    if (
+      !areRequiredAcknowledgementsAccepted(
+        this.actionDisplay(),
+        this.additionalParams(),
+      )
     ) {
       return false;
     }
@@ -170,7 +203,7 @@ export class ApprovalFlowPageComponent implements OnInit, OnDestroy {
         isApproved: true,
         l2PriorityInfo: this.currentL2PriorityFee() as L2PriorityInfo,
         priorityFee: this.currentPriorityFee(),
-        additionalParams: this.additionalParams,
+        additionalParams: this.additionalParams(),
       });
     } catch (error) {
       console.error('Error during approval:', error);
@@ -202,6 +235,13 @@ export class ApprovalFlowPageComponent implements OnInit, OnDestroy {
 
   setCurrentPriorityFee(priorityFee: bigint | undefined) {
     this.currentPriorityFee.set(priorityFee);
+  }
+
+  setAdditionalParam(param: string, value: boolean): void {
+    this.additionalParams.update((current) => ({
+      ...current,
+      [param]: value,
+    }));
   }
 
   setL2CurrentPriorityFee(

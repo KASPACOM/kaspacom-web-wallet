@@ -6,8 +6,10 @@
     "start": "ng serve --configuration=development",
     "start:local": "ng serve --configuration=development --port 4201 --ssl true",
     "start:https": "ng serve --host 0.0.0.0 --ssl true",
-    "build": "ng build && npm run sentry:sourcemaps",
+    "build": "ng build",
     "build:dev": "ng build --configuration development",
+    "build:ci": "node scripts/write-build-release.mjs && ng build && npm run sentry:sourcemaps",
+    "build:dev:ci": "node scripts/write-build-release.mjs && ng build --configuration development && npm run sentry:sourcemaps",
     "assert:public-prerender": "node scripts/assert-public-prerender.mjs",
     "assert:aeo": "node scripts/assert-aeo.mjs",
     "watch": "ng build --watch --configuration development",
@@ -22,25 +24,27 @@
     "e2e:mobile": "playwright test --project=mobile-safari",
     "e2e:install": "playwright install --with-deps chromium webkit firefox",
     "serve:ssr:wallet-front-new": "node dist/wallet-front-new/server/server.mjs",
-    "sentry:sourcemaps": "sentry-cli sourcemaps inject --org kaspacom --project wallet ./dist && sentry-cli sourcemaps upload --org kaspacom --project wallet ./dist"
+    "sentry:sourcemaps": "sentry-cli sourcemaps inject --org kaspacom --project wallet ./dist && sentry-cli sourcemaps upload --org kaspacom --project wallet --release \"$SENTRY_RELEASE\" ./dist"
   },
   "private": true,
   "dependencies": {
-    "@angular/animations": "^21.2.18",
+    "@angular/animations": "^21.2.28",
     "@angular/cdk": "^21.2.14",
-    "@angular/common": "^21.2.18",
-    "@angular/compiler": "^21.2.18",
-    "@angular/core": "^21.2.18",
-    "@angular/forms": "^21.2.18",
-    "@angular/platform-browser": "^21.2.18",
-    "@angular/platform-browser-dynamic": "^21.2.18",
-    "@angular/platform-server": "^21.2.18",
-    "@angular/router": "^21.2.18",
-    "@angular/ssr": "^21.2.19",
+    "@angular/common": "^21.2.28",
+    "@angular/compiler": "^21.2.28",
+    "@angular/core": "^21.2.28",
+    "@angular/forms": "^21.2.28",
+    "@angular/platform-browser": "^21.2.28",
+    "@angular/platform-browser-dynamic": "^21.2.28",
+    "@angular/platform-server": "^21.2.28",
+    "@angular/router": "^21.2.28",
+    "@angular/ssr": "^21.2.34",
+    "@dotk/sdk": "^2.0.0",
+    "@dotk/sdk-tx": "^2.0.0",
     "@kaspacom/swap-sdk": "^1.1.26",
     "@kaspacom/ui-kit": "^0.3.31",
     "@kaspacom/wallet-messages": "^1.0.35",
-    "@segment/analytics-next": "1.81.1",
+    "@segment/analytics-next": "1.84.4",
     "@sentry/angular": "^10.31.0",
     "@sentry/cli": "^2.58.4",
     "angularx-qrcode": "^21.0.5",
@@ -58,7 +62,7 @@
   "devDependencies": {
     "@angular-devkit/build-angular": "^21.2.19",
     "@angular/cli": "^21.2.19",
-    "@angular/compiler-cli": "^21.2.18",
+    "@angular/compiler-cli": "^21.2.28",
     "@playwright/test": "^1.48.0",
     "@types/express": "^4.17.17",
     "@types/jasmine": "~5.1.0",
@@ -79,5 +83,8 @@
   },
   "optionalDependencies": {
     "@rollup/rollup-linux-x64-gnu": "^4.45.1"
+  },
+  "overrides": {
+    "qs": "6.17.2"
   }
 }

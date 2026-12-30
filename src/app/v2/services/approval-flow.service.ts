@@ -34,12 +34,14 @@ export type PendingActionConfirmation = {
 
 export type ApprovalPageResultParams = {
   isApproved: boolean;
+  approvalInstanceId?: number;
   priorityFee?: bigint;
   l2PriorityInfo?: L2PriorityInfo;
   additionalParams?: { [key: string]: any };
 };
 
 export interface ApprovalFlowConfig {
+  instanceId: number;
   mode: ApprovalDisplayMode;
   action: WalletAction;
   isFromIframe?: boolean;
@@ -173,6 +175,7 @@ export class ApprovalFlowService {
     const mode = this.determineDisplayMode(isFromIframe);
 
     const config: ApprovalFlowConfig = {
+      instanceId: ++this.approvalInstanceCounter,
       mode,
       action,
       isFromIframe,
@@ -185,11 +188,12 @@ export class ApprovalFlowService {
     }
 
     this.currentApprovalConfigSignal.set(config);
-    this.currentApprovalInstanceId = ++this.approvalInstanceCounter;
+    this.currentApprovalInstanceId = config.instanceId;
     this.pendingConfirmationSignal.set(null);
 
+    const approvalInstanceId = this.currentApprovalInstanceId;
     return new Promise((resolve) => {
-      this.currentResolve = resolve;
+      this.currentResolve = (result) => resolve({ ...result, approvalInstanceId });
       this.displayApproval(config);
     });
   }
@@ -212,9 +216,12 @@ export class ApprovalFlowService {
   /**
    * Updates the flow state to processing/loading
    */
-  setProcessingState(progress: number = 0) {
+  setProcessingState(
+    progress: number = 0,
+    approvalInstanceId = this.currentApprovalInstanceId,
+  ) {
     const config = this.currentApprovalConfigSignal();
-    if (config) {
+    if (config && approvalInstanceId === this.currentApprovalInstanceId) {
       const newConfig = {
         ...config,
         state: ApprovalFlowState.PROCESSING,
@@ -232,11 +239,20 @@ export class ApprovalFlowService {
   /**
    * Updates the flow state to success with transaction result
    */
-  setSuccessState(result: WalletActionResult) {
+  setSuccessState(
+    result: WalletActionResult,
+    onSuccessPresented?: () => void,
+    approvalInstanceId = this.currentApprovalInstanceId,
+  ) {
     const config = this.currentApprovalConfigSignal();
-    if (config) {
-      // Add a 600ms delay before showing the success page
+    if (config && approvalInstanceId === this.currentApprovalInstanceId) {
+      const instanceId = approvalInstanceId;
+      // Keep the success transition tied to the approval that produced it.
       setTimeout(() => {
+        if (
+          !this.currentApprovalConfigSignal() ||
+          this.currentApprovalInstanceId !== instanceId
+        ) return;
         const newConfig = {
           ...config,
           state: ApprovalFlowState.SUCCESS,
@@ -252,6 +268,7 @@ export class ApprovalFlowService {
 
         // Emit completion event for components to listen to
         this.completionSignal.set({ success: true, result });
+        onSuccessPresented?.();
       }, 1000);
     }
   }
@@ -259,9 +276,12 @@ export class ApprovalFlowService {
   /**
    * Updates the flow state to error
    */
-  setErrorState(error: string) {
+  setErrorState(
+    error: string,
+    approvalInstanceId = this.currentApprovalInstanceId,
+  ) {
     const config = this.currentApprovalConfigSignal();
-    if (config) {
+    if (config && approvalInstanceId === this.currentApprovalInstanceId) {
       this.currentApprovalConfigSignal.set({
         ...config,
         state: ApprovalFlowState.ERROR,
@@ -276,9 +296,16 @@ export class ApprovalFlowService {
   /**
    * Updates processing progress
    */
-  updateProgress(progress: number) {
+  updateProgress(
+    progress: number,
+    approvalInstanceId = this.currentApprovalInstanceId,
+  ) {
     const config = this.currentApprovalConfigSignal();
-    if (config && config.state === ApprovalFlowState.PROCESSING) {
+    if (
+      config &&
+      approvalInstanceId === this.currentApprovalInstanceId &&
+      config.state === ApprovalFlowState.PROCESSING
+    ) {
       this.currentApprovalConfigSignal.set({
         ...config,
         progress,
@@ -459,7 +486,9 @@ export class ApprovalFlowService {
       case WalletActionType.SIGN_MESSAGE:
         return 'Sign Message';
       case WalletActionType.SIGN_PSKT_TRANSACTION:
-        return 'Sign Transaction';
+        return action.data.dotkTransfer
+          ? 'Send Dot.K Name'
+          : 'Sign Transaction';
       case WalletActionType.EIP1193_PROVIDER_REQUEST:
         const eipData =
           action.data as EIP1193RequestPayload<EIP1193RequestType>;

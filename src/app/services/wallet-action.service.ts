@@ -313,7 +313,7 @@ export class WalletActionService {
 
     // If using v2 flow, immediately transition to processing state
     if (isUsingV2Flow) {
-      this.approvalFlowService.setProcessingState(0);
+      this.approvalFlowService.setProcessingState(0, result.approvalInstanceId);
     }
 
     await onActionApproval?.();
@@ -377,7 +377,10 @@ export class WalletActionService {
 
         if (isUsingV2Flow) {
           // Update the new approval flow with progress
-          this.approvalFlowService.updateProgress(progress);
+          this.approvalFlowService.updateProgress(
+            progress,
+            result.approvalInstanceId,
+          );
         } else {
           // Use iframe progress display
           this.showTransactionLoaderToUser(progress, currentWalletAddress);
@@ -403,7 +406,10 @@ export class WalletActionService {
             ? error.message
             : (ERROR_CODES_MESSAGES[ERROR_CODES.GENERAL.UNKNOWN_ERROR] ??
               fallbackMessage);
-        this.approvalFlowService.setErrorState(errorMessage);
+        this.approvalFlowService.setErrorState(
+          errorMessage,
+          result.approvalInstanceId,
+        );
       } else {
         this.clearActionResult();
       }
@@ -427,7 +433,10 @@ export class WalletActionService {
         const errorMessage = actionResult.errorCode
           ? ERROR_CODES_MESSAGES[actionResult.errorCode]
           : 'Transaction failed';
-        this.approvalFlowService.setErrorState(errorMessage);
+        this.approvalFlowService.setErrorState(
+          errorMessage,
+          result.approvalInstanceId,
+        );
       } else {
         this.clearActionResult();
       }
@@ -436,7 +445,11 @@ export class WalletActionService {
 
     if (isUsingV2Flow) {
       // Show success page in the new approval flow
-      this.approvalFlowService.setSuccessState(actionResult.result!, onSuccessPresented);
+      this.approvalFlowService.setSuccessState(
+        actionResult.result!,
+        onSuccessPresented,
+        result.approvalInstanceId,
+      );
     } else {
       // Use iframe success display
       await this.showTransactionResultToUser(

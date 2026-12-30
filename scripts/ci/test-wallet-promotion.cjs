@@ -98,7 +98,29 @@ test('approval service invokes success callback only for the current approval',(
 });
 test('wallet action forwards completion callback and Dot.K uses native button',()=>{
   const source=read('services/wallet-action.service.ts');
-  assert.ok(/setSuccessState\(actionResult.result!,\s*onSuccessPresented\)/.test(source), 'Action forwards success callback');
+  assert.ok(/setSuccessState\(\s*actionResult.result!,\s*onSuccessPresented,\s*result.approvalInstanceId,\s*\)/.test(source), 'Action forwards success callback');
   const html=read('v2/pages/app/flows/transaction/send-page/l1-send-assets-container.component.html');
   assert.ok(/<button\s+type="button"[^>]*\(click\)="dotkClick.emit\(\)"/.test(html), 'Dot.K is a native button');
+});
+test('older action cannot schedule success after a newer approval opened',()=>{
+  let scheduled=false;
+  const subject=methods('v2/services/approval-flow.service.ts',['setSuccessState'],{setTimeout:()=>{scheduled=true;},ApprovalFlowState:{SUCCESS:'success'},ApprovalDisplayMode:{FLOW_PAGE:'flow'}});
+  Object.assign(subject,{currentApprovalConfigSignal:signal({mode:'flow'}),currentApprovalInstanceId:2});
+  subject.setSuccessState({},()=>assert.fail('stale callback'),1);
+  assert.equal(scheduled,false);
+});
+test('approval result carries its originating token through replacement',async()=>{
+  const subject=methods('v2/services/approval-flow.service.ts',['showApproval'],{ApprovalFlowState:{APPROVAL:'approval'}});
+  Object.assign(subject,{determineDisplayMode:()=> 'flow',displayApproval:()=>{},currentApprovalConfigSignal:signal(null),pendingConfirmationSignal:signal(null),approvalInstanceCounter:0,currentApprovalInstanceId:0});
+  const pending=subject.showApproval({});
+  subject.currentResolve({isApproved:true});
+  subject.currentApprovalInstanceId=2;
+  assert.deepEqual(await pending,{isApproved:true,approvalInstanceId:1});
+});
+test('stale action progress and errors cannot overwrite replacement approval',()=>{
+  const subject=methods('v2/services/approval-flow.service.ts',['setProcessingState','setErrorState','updateProgress'],{ApprovalFlowState:{PROCESSING:'processing'},ApprovalDisplayMode:{FLOW_PAGE:'flow'}});
+  const current={mode:'flow',state:'processing',progress:4};
+  Object.assign(subject,{currentApprovalConfigSignal:signal(current),currentApprovalInstanceId:2});
+  subject.setProcessingState(0,1); subject.updateProgress(99,1); subject.setErrorState('old error',1);
+  assert.equal(subject.currentApprovalConfigSignal(),current);
 });

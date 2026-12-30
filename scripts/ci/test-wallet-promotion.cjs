@@ -133,33 +133,62 @@ test('malformed startup error is returned after cleanup instead of entering read
   await assert.rejects(subject.startListiningToWalletActions(),error=>error===failure);
   assert.equal(cleaned,true);
 });
-test('disposal interrupts monitoring startup and disposes a late-created manager',async()=>{
+function startupWallet(initialize) {
   class WalletDisposedError extends Error {}
-  const names=['startListiningToWalletActions','startMonitoring','enqueueLifecycle'];
-  if(read('classes/AppWallet.ts').includes('private async initializeMonitoringManager'))names.push('initializeMonitoringManager');
-  const subject=methods('classes/AppWallet.ts',names,{WalletDisposedError,isMalformedKaspaRpcResponseError:()=>false,console:{warn(){}}});
-  let finish; let disposed=0; let passedSignal;
-  const manager={dispose:async()=>{disposed++;}};
-  Object.assign(subject,{lifecycleGeneration:0,lifecycle:Promise.resolve(),executingAction:false,disposalController:new AbortController(),canStart:()=>!subject.disposalController.signal.aborted,getAddress:()=> 'fixture',stopMonitoring:async()=>{},kaspaNetworkActionsService:{initMempoolTransactionManager:(address,signal)=>{passedSignal=signal;return new Promise(resolve=>{finish=resolve;});}}});
+  const members=['startListiningToWalletActions','startMonitoring','enqueueLifecycle','dispose','beginActionExecution','canStart'];
+  if(read('classes/AppWallet.ts').includes('private async initializeMonitoringManager'))members.push('initializeMonitoringManager');
+  const subject=methods('classes/AppWallet.ts',members,{WalletDisposedError,isMalformedKaspaRpcResponseError:()=>false,console:{warn(){}},RpcConnectionStatus:{CONNECTED:'connected'}});
+  Object.assign(subject,{lifecycleGeneration:0,l2StateGeneration:0,lifecycle:Promise.resolve(),executingAction:false,disposed:false,activeActionsCompletion:Promise.resolve(),disposalController:new AbortController(),monitoringStartupController:new AbortController(),getAddress:()=> 'fixture',releaseReadinessWaiters:()=>{},throwIfDisposed:()=>{if(subject.disposed)throw new WalletDisposedError();},watchSignal:()=>({unsubscribe(){}}),stopMonitoring:async()=>{await subject.mempoolTransactionsManager?.dispose();subject.mempoolTransactionsManager=undefined;},utxoProcessorManager:{},kaspaNetworkActionsService:{getConnectionStatusSignal:()=>()=> 'connected',initMempoolTransactionManager:initialize}});
+  return {subject,WalletDisposedError};
+}
+test('disposal cancels startup connection wait without retaining a lifecycle owner',async()=>{
+  let passedSignal;
+  const {subject,WalletDisposedError}=startupWallet((address,signal)=>{
+    passedSignal=signal;
+    return new Promise((resolve,reject)=>signal.addEventListener('abort',()=>reject(new WalletDisposedError()),{once:true}));
+  });
   const pending=subject.startListiningToWalletActions();
   await Promise.resolve();
-  subject.disposalController.abort();
-  let timeout;
-  try {
-    await assert.rejects(Promise.race([pending,new Promise((_,reject)=>{timeout=setTimeout(()=>reject(Error('startup did not cancel')),50);})]),WalletDisposedError);
-    assert.equal(passedSignal,subject.disposalController.signal);
-  } finally {
-    clearTimeout(timeout); finish(manager);
-    await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
-  }
-  assert.equal(disposed,1);
+  const rejected=assert.rejects(pending,WalletDisposedError);
+  await subject.dispose(); await rejected;
+  assert.equal(passedSignal.aborted,true);
 });
-test('already-dispatched monitoring startup survives wallet disposal',async()=>{
-  const subject=methods('classes/AppWallet.ts',['initializeMonitoringManager']);
-  const controller=new AbortController(); controller.abort();
-  Object.assign(subject,{executingAction:true,disposalController:controller});
-  const manager={dispose:async()=>assert.fail('running action manager disposed')};
-  assert.equal(await subject.initializeMonitoringManager(async signal=>{assert.equal(signal,undefined);return manager;}),manager);
+test('late initialization cleanup finishes before replacement ownership can start',async()=>{
+  let finish; const events=[];
+  const manager={dispose:async()=>events.push('old unsubscribed')};
+  const {subject}=startupWallet(()=>new Promise(resolve=>{finish=resolve;}));
+  const pending=subject.startListiningToWalletActions(); await Promise.resolve();
+  const disposed=subject.dispose().then(()=>events.push('replacement may subscribe'));
+  await Promise.resolve(); await Promise.resolve();
+  assert.deepEqual(events,[]);
+  finish(manager); await Promise.all([pending,disposed]);
+  assert.deepEqual(events,['old unsubscribed','replacement may subscribe']);
+});
+test('startup begun during validation survives disposal after execution starts',async()=>{
+  let finish; let passedSignal; let finishActive;
+  const events=[];
+  const manager={dispose:async()=>events.push('disposed'),getWalletMempoolTransactionsSignal:()=>()=>undefined};
+  const {subject}=startupWallet((address,signal)=>{passedSignal=signal;return new Promise(resolve=>{finish=resolve;});});
+  subject.activeActionsCompletion=new Promise(resolve=>{finishActive=resolve;});
+  const pending=subject.startListiningToWalletActions(); await Promise.resolve();
+  const finishExecution=subject.beginActionExecution();
+  const disposed=subject.dispose();
+  assert.equal(passedSignal.aborted,false);
+  finish(manager); await pending;
+  assert.equal(subject.mempoolTransactionsManager,manager);
+  finishExecution(); finishActive(); await disposed;
+  assert.deepEqual(events,['disposed']);
+});
+test('initialization resolution followed by microtask disposal transfers or cleans ownership exactly once',async()=>{
+  let finish; let disposed;
+  let count=0;
+  const manager={dispose:async()=>{count++;},getWalletMempoolTransactionsSignal:()=>()=>undefined};
+  const {subject}=startupWallet(()=>new Promise(resolve=>{finish=resolve;}));
+  const started=subject.startListiningToWalletActions(); await Promise.resolve();
+  finish(manager);
+  queueMicrotask(()=>{disposed=subject.dispose();});
+  await started; await disposed;
+  assert.equal(count,1);
 });
 test('stale saved wallet selection falls back to loaded wallet; empty data still fails',async()=>{
   const subject=methods('services/wallet.service.ts',['selectCurrentWalletFromLocalStorageNullsafe'],{localStorage:{getItem:()=> 'stale',removeItem(){}},LOCAL_STORAGE_KEYS:{CURRENT_SELECTED_WALLET:'selected'}});

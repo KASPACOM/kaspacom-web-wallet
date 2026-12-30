@@ -60,6 +60,8 @@ export class AppWallet {
   private lifecycleGeneration = 0;
   private disposed = false;
   private readonly disposalController = new AbortController();
+  // Unlike queued callers, startup must survive disposal after execution starts.
+  private readonly monitoringStartupController = new AbortController();
   private permanentDisposal?: Promise<void>;
   private executingAction = false;
   private activeActionsCompletion?: Promise<void>;
@@ -264,43 +266,14 @@ export class AppWallet {
     );
   }
 
-  private async initializeMonitoringManager<T extends { dispose(): Promise<void> }>(
-    initialize: (signal?: AbortSignal) => Promise<T>,
-  ): Promise<T> {
-    // Dispatched actions retain monitoring until they finish. Only startup
-    // before execution is canceled when its wallet owner is disposed.
-    const signal = this.executingAction
-      ? undefined
-      : this.disposalController.signal;
-    if (!signal) return initialize();
-    if (signal.aborted) throw new WalletDisposedError();
-    let onDisposed!: () => void;
-    const canceled = new Promise<never>((_, reject) => {
-      onDisposed = () => reject(new WalletDisposedError());
-      signal.addEventListener('abort', onDisposed, { once: true });
-    });
-    const initialized = initialize(signal).then(async (manager) => {
-      if (signal.aborted) {
-        await manager.dispose();
-        throw new WalletDisposedError();
-      }
-      return manager;
-    });
-    try {
-      return await Promise.race([initialized, canceled]);
-    } finally {
-      signal.removeEventListener('abort', onDisposed);
-    }
-  }
-
   private async startMonitoring(generation: number): Promise<void> {
+    // Keep creation/cleanup in the lifecycle queue: a late shared-RPC
+    // unsubscribe must finish before a replacement takes ownership.
     if (!this.mempoolTransactionsManager) {
       const manager =
-        await this.initializeMonitoringManager((signal) =>
-          this.kaspaNetworkActionsService.initMempoolTransactionManager(
-            this.getAddress(),
-            signal,
-          ),
+        await this.kaspaNetworkActionsService.initMempoolTransactionManager(
+          this.getAddress(),
+          this.monitoringStartupController.signal,
         );
       if (!this.canStart(generation)) {
         await manager.dispose();
@@ -340,11 +313,9 @@ export class AppWallet {
 
     if (!this.utxoProcessorManager) {
       const manager =
-        await this.initializeMonitoringManager((signal) =>
-          this.kaspaNetworkActionsService.initUtxoProcessorManager(
-            this.getAddress(),
-            signal,
-          ),
+        await this.kaspaNetworkActionsService.initUtxoProcessorManager(
+          this.getAddress(),
+          this.monitoringStartupController.signal,
         );
       if (!this.canStart(generation)) {
         await manager.dispose();
@@ -402,7 +373,10 @@ export class AppWallet {
     this.disposed = true;
     // A dispatched action may already be rebuilding its monitoring after a
     // disconnect. Preserve that generation until execution is actually finished.
-    if (!this.executingAction) this.lifecycleGeneration++;
+    if (!this.executingAction) {
+      this.lifecycleGeneration++;
+      this.monitoringStartupController.abort();
+    }
     this.l2StateGeneration++;
     this.disposalController.abort();
     // Submitted multi-step work can still need real readiness before its reveal.
@@ -426,7 +400,10 @@ export class AppWallet {
     this.executingAction = true;
     return () => {
       this.executingAction = false;
-      if (this.disposed) this.releaseReadinessWaiters();
+      if (this.disposed) {
+        this.monitoringStartupController.abort();
+        this.releaseReadinessWaiters();
+      }
     };
   }
 

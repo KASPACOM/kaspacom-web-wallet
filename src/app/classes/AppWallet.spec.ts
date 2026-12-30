@@ -32,10 +32,10 @@ describe('AppWallet monitoring lifecycle', () => {
       convertPrivateKeyToAddress: () => 'kaspatest:fixture',
       initMempoolTransactionManager: jasmine
         .createSpy('initMempool')
-        .and.callFake(async () => managerFixture()),
+        .and.callFake(async (_address: string, _signal?: AbortSignal) => managerFixture()),
       initUtxoProcessorManager: jasmine
         .createSpy('initUtxo')
-        .and.callFake(async () => managerFixture()),
+        .and.callFake(async (_address: string, _signal?: AbortSignal) => managerFixture()),
       getWalletBalanceAndUtxos: jasmine.createSpy().and.resolveTo(undefined),
     };
   }
@@ -167,21 +167,54 @@ describe('AppWallet monitoring lifecycle', () => {
     expect(mempool.dispose).toHaveBeenCalledTimes(1);
   });
 
-  it('cancels startup on disposal and cleans a manager that initializes later', async () => {
+  it('cancels a startup connection wait when its wallet is disposed', async () => {
+    network.initMempoolTransactionManager.and.callFake(
+      (_address: string, signal?: AbortSignal) => new Promise<ReturnType<typeof managerFixture>>((_resolve, reject) => {
+        signal!.addEventListener('abort', () => reject(new WalletDisposedError()), { once: true });
+      }),
+    );
+    const started = wallet.startListiningToWalletActions();
+    await Promise.resolve();
+    const rejected = expectAsync(started).toBeRejectedWithError(WalletDisposedError);
+    await wallet.dispose();
+    await rejected;
+  });
+
+  it('retains ownership until late initialization has been cleaned before disposal resolves', async () => {
     const initialized = deferred<ReturnType<typeof managerFixture>>();
     const lateManager = managerFixture();
     network.initMempoolTransactionManager.and.returnValue(initialized.promise);
     const started = wallet.startListiningToWalletActions();
     await Promise.resolve();
-    const rejected = expectAsync(started).toBeRejectedWithError(WalletDisposedError);
-    const disposed = wallet.dispose();
-    await rejected;
-    await disposed;
+    let complete = false;
+    const disposed = wallet.dispose().then(() => { complete = true; });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(complete).toBeFalse();
     initialized.resolve(lateManager);
-    await Promise.resolve();
-    await Promise.resolve();
+    await Promise.all([started, disposed]);
     expect(lateManager.dispose).toHaveBeenCalledTimes(1);
     expect(network.initUtxoProcessorManager).not.toHaveBeenCalled();
+  });
+
+  it('preserves reconnect started during validation after execution begins', async () => {
+    const initialized = deferred<ReturnType<typeof managerFixture>>();
+    const manager = managerFixture();
+    network.initMempoolTransactionManager.and.returnValue(initialized.promise);
+    wallet.setIsCurrentlyActive(true);
+    const started = wallet.startListiningToWalletActions();
+    await Promise.resolve();
+    const finishExecution = wallet.beginActionExecution();
+    const disposed = wallet.dispose();
+    const startupSignal = network.initMempoolTransactionManager.calls.mostRecent().args[1];
+    expect(startupSignal!.aborted).toBeFalse();
+    initialized.resolve(manager);
+    await started;
+    expect(manager.dispose).not.toHaveBeenCalled();
+    finishExecution();
+    wallet.setIsCurrentlyActive(false);
+    await disposed;
+    expect(manager.dispose).toHaveBeenCalledTimes(1);
   });
 
 });

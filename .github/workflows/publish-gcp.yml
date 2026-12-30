@@ -43,8 +43,8 @@ jobs:
         env:
           PRODUCTION_CANDIDATE: ${{ github.event_name == 'workflow_dispatch' && inputs.production_candidate }}
         run: |
-          case "$GITHUB_REF_NAME" in
-            develop|main) ;;
+          case "$GITHUB_REF" in
+            refs/heads/develop|refs/heads/main) ;;
             *) echo "Unsupported branch: $GITHUB_REF_NAME" >&2; exit 1 ;;
           esac
           if [[ "$PRODUCTION_CANDIDATE" == true ]]; then

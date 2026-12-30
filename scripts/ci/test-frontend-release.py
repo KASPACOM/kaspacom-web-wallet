@@ -50,6 +50,34 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(yaml.safe_load(m.update(content,"sha256:"+"b"*64))["spec"]["template"]["spec"]["initContainers"][0]["image"],m.IMAGE+"@sha256:"+"b"*64)
 
 
+class BuildRoutingTests(unittest.TestCase):
+    def test_build_routing(self):
+        import os
+        import subprocess
+        import tempfile
+        root=Path(__file__).resolve().parents[2]
+        workflow=yaml.load((root/'.github/workflows/publish-gcp.yml').read_text(),Loader=yaml.BaseLoader)
+        script=next(step['run'] for step in workflow['jobs']['publish']['steps'] if step.get('name')=='Build branch assets')
+        cases=[('refs/heads/main','false',True,'prod'),('refs/heads/develop','false',True,'dev'),('refs/heads/develop','true',True,'prod'),('refs/heads/feature','true',False,None),('refs/tags/main','true',False,None)]
+        for ref,candidate,allowed,suffix in cases:
+            with self.subTest(ref=ref,candidate=candidate), tempfile.TemporaryDirectory() as tmp:
+                folder=Path(tmp)
+                for name in ['npm','node','npx']:
+                    executable=folder/name
+                    executable.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$COMMAND_LOG"\n')
+                    executable.chmod(0o755)
+                out=folder/'github-env';log=folder/'commands'
+                env=dict(os.environ,PATH=str(folder)+os.pathsep+os.environ['PATH'],GITHUB_REF=ref,GITHUB_REF_NAME=ref.rsplit('/',1)[1],PRODUCTION_CANDIDATE=candidate,GITHUB_ENV=str(out),GAR_ROOT='registry',COMMAND_LOG=str(log))
+                result=subprocess.run(['bash','-e','-o','pipefail','-c',script],cwd=folder,env=env,capture_output=True,text=True)
+                self.assertEqual(result.returncode,0 if allowed else 1,result.stderr)
+                if allowed:
+                    self.assertTrue(out.read_text().strip().endswith('-'+suffix))
+                    self.assertTrue(log.is_file())
+                else:
+                    self.assertFalse(log.exists())
+                    self.assertFalse(out.exists())
+
+
 class DeployShellTests(unittest.TestCase):
     def test_release_and_retry(self):
         self.run_release(reject_once=True)

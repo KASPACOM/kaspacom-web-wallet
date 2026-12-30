@@ -25,6 +25,8 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CI: 'true'
+      - name: Check wallet lifecycle regressions
+        run: node --test scripts/ci/test-wallet-promotion.cjs
       - name: Build production assets
         run: node scripts/write-build-release.mjs && npx ng build
       - name: Verify production asset contract

@@ -148,13 +148,13 @@ export class BalanceComponent {
       return 0;
     }
 
+    if (this.walletService.isL2Display()) {
+      return wallet.getL2WalletStateSignal()()?.balanceFormatted ?? 0;
+    }
+
     const balanceData = wallet.getCurrentWalletStateBalanceSignalValue();
     if (!balanceData) {
       return 0;
-    }
-
-    if (this.walletService.isL2Display()) {
-      return wallet.getL2WalletStateSignal()()!.balanceFormatted;
     }
 
     return this.kaspaNetworkActionsService.sompiToNumber(balanceData.mature);

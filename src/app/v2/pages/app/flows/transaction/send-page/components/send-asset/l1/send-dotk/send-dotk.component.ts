@@ -11,7 +11,6 @@ import { QrScannerService } from '../../../../../../../../../../services/qr-scan
 import { UtilsHelper } from '../../../../../../../../../../services/utils.service';
 import { WalletActionService } from '../../../../../../../../../../services/wallet-action.service';
 import { WalletService } from '../../../../../../../../../../services/wallet.service';
-import { ApprovalFlowService } from '../../../../../../../../../services/approval-flow.service';
 import { AddressSmartInputComponent } from '../../../../../../../../../shared/ui/input/address-smart-input/address-smart-input.component';
 import { FlowPageBaseComponent } from '../../../../../../../common/flow-page/base/flow-page-base.component';
 import { IFlowPageConfig } from '../../../../../../../common/flow-page/interfaces/flow-page.interface';
@@ -33,7 +32,6 @@ export class SendDotkComponent
   private readonly assetsStore =
     inject(AssetsManagerService).getAllAssetStores().l1;
   private readonly notificationService = inject(NotificationService);
-  private readonly approvalFlowService = inject(ApprovalFlowService);
   private readonly utils = inject(UtilsHelper);
   private readonly qrScannerService = inject(QrScannerService);
   private readonly router = inject(Router);
@@ -44,7 +42,6 @@ export class SendDotkComponent
   isAddressValid = true;
   addressErrorMessage = '';
   isLoading = false;
-  private waitingForApprovalCompletion = false;
 
   constructor() {
     super();
@@ -53,20 +50,6 @@ export class SendDotkComponent
       const page = this.flowPagesService.activePage();
       if (page?.id === 'send-dotk') {
         this.loadName(page.data?.['name'] as DotkNameAsset | undefined);
-      }
-    });
-
-    effect(() => {
-      const completion = this.approvalFlowService.completion();
-      if (!completion || !this.waitingForApprovalCompletion) return;
-
-      this.waitingForApprovalCompletion = false;
-      if (completion.success) {
-        this.notificationService.success(
-          'Success',
-          'Dot.K name sent successfully!',
-        );
-        this.navigateBack();
       }
     });
   }
@@ -147,18 +130,12 @@ export class SendDotkComponent
         await this.walletActionService.validateAndDoActionAfterApproval(
           action,
           false,
+          undefined,
+          () => this.onTransferSuccess(),
         );
 
       if (result.success) {
-        if (result.isUsingV2Flow) {
-          this.waitingForApprovalCompletion = true;
-        } else {
-          this.notificationService.success(
-            'Success',
-            'Dot.K name sent successfully!',
-          );
-          this.navigateBack();
-        }
+        if (!result.isUsingV2Flow) this.onTransferSuccess();
       } else if (result.errorCode !== ERROR_CODES.EIP1193.USER_REJECTED) {
         this.notificationService.error(
           'Error',
@@ -176,6 +153,11 @@ export class SendDotkComponent
     } finally {
       this.isLoading = false;
     }
+  }
+
+  private onTransferSuccess(): void {
+    this.notificationService.success('Success', 'Dot.K name sent successfully!');
+    this.navigateBack();
   }
 
   override ngOnDestroy(): void {

@@ -35,7 +35,19 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaises(ValueError): m.update(self.render(),"sha256:"+"b"*64)
     def test_duplicate_image_elsewhere(self):
         self.doc["spec"]["template"]["spec"]["containers"][0]["image"]=m.IMAGE+"@sha256:"+"a"*64
-        with self.assertRaises(ValueError): m.update(self.render(),"sha256:"+"b"*64)
+        result=yaml.safe_load(m.update(self.render(),"sha256:"+"b"*64))
+        self.assertEqual(result["spec"]["template"]["spec"]["containers"],self.doc["spec"]["template"]["spec"]["containers"])
+    def test_quoted_and_commented_images(self):
+        old=m.IMAGE+"@sha256:"+"a"*64
+        for quote in ["'", '"', ""]:
+            with self.subTest(quote=quote):
+                content=self.render().replace("image: "+old,"image: "+quote+old+quote+" # pinned")
+                result=m.update(content,"sha256:"+"b"*64)
+                self.assertIn("image: "+quote+m.IMAGE+"@sha256:"+"b"*64+quote+" # pinned",result)
+    def test_image_first(self):
+        content=yaml.safe_dump(self.doc,sort_keys=True)
+        self.assertIn("- image:",content)
+        self.assertEqual(yaml.safe_load(m.update(content,"sha256:"+"b"*64))["spec"]["template"]["spec"]["initContainers"][0]["image"],m.IMAGE+"@sha256:"+"b"*64)
 
 
 class DeployShellTests(unittest.TestCase):

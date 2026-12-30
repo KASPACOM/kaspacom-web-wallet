@@ -43,6 +43,10 @@ jobs:
         env:
           PRODUCTION_CANDIDATE: ${{ github.event_name == 'workflow_dispatch' && inputs.production_candidate }}
         run: |
+          case "$GITHUB_REF_NAME" in
+            develop|main) ;;
+            *) echo "Unsupported branch: $GITHUB_REF_NAME" >&2; exit 1 ;;
+          esac
           if [[ "$PRODUCTION_CANDIDATE" == true ]]; then
             node scripts/write-build-release.mjs && npx ng build
             suffix=prod
@@ -171,4 +175,5 @@ jobs:
           repository: KASPACOM/argo-cd
           ref: feat/gcp-staging-20261225
           token: ${{ steps.gitops-token.outputs.token }}
-          persist-credentials: false
+      - name: Verify write transport without updating GitOps
+        run: git push --dry-run origin HEAD:refs/heads/feat/gcp-staging-20261225

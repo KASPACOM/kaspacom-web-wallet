@@ -15,6 +15,8 @@ jobs:
       - name: Install release parser
         run: python3 -m pip install PyYAML==6.0.2
       - run: python3 scripts/ci/test-frontend-release.py
+      - run: python3 scripts/ci/test-dev-frontend-release.py
+      - run: bash -n scripts/ci/deploy-dev-frontend.sh
       - run: bash -n scripts/ci/deploy-frontend.sh
       - uses: actions/setup-node@v4
         with:
@@ -31,3 +33,7 @@ jobs:
         run: node scripts/write-build-release.mjs && npx ng build
       - name: Verify production asset contract
         run: python3 scripts/ci/check-production-assets.py
+      - name: Build development assets
+        run: node scripts/write-build-release.mjs && npx ng build --configuration development
+      - name: Verify development asset contract
+        run: python3 scripts/ci/check-development-assets.py

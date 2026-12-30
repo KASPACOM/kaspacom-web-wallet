@@ -35,10 +35,53 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaises(ValueError): m.update(self.render(),"sha256:"+"b"*64)
     def test_duplicate_image_elsewhere(self):
         self.doc["spec"]["template"]["spec"]["containers"][0]["image"]=m.IMAGE+"@sha256:"+"a"*64
-        with self.assertRaises(ValueError): m.update(self.render(),"sha256:"+"b"*64)
+        result=yaml.safe_load(m.update(self.render(),"sha256:"+"b"*64))
+        self.assertEqual(result["spec"]["template"]["spec"]["containers"],self.doc["spec"]["template"]["spec"]["containers"])
+    def test_quoted_and_commented_images(self):
+        old=m.IMAGE+"@sha256:"+"a"*64
+        for quote in ["'", '"', ""]:
+            with self.subTest(quote=quote):
+                content=self.render().replace("image: "+old,"image: "+quote+old+quote+" # pinned")
+                result=m.update(content,"sha256:"+"b"*64)
+                self.assertIn("image: "+quote+m.IMAGE+"@sha256:"+"b"*64+quote+" # pinned",result)
+    def test_image_first(self):
+        content=yaml.safe_dump(self.doc,sort_keys=True)
+        self.assertIn("- image:",content)
+        self.assertEqual(yaml.safe_load(m.update(content,"sha256:"+"b"*64))["spec"]["template"]["spec"]["initContainers"][0]["image"],m.IMAGE+"@sha256:"+"b"*64)
+
+
+class BuildRoutingTests(unittest.TestCase):
+    def test_build_routing(self):
+        import os
+        import subprocess
+        import tempfile
+        root=Path(__file__).resolve().parents[2]
+        workflow=yaml.load((root/'.github/workflows/publish-gcp.yml').read_text(),Loader=yaml.BaseLoader)
+        script=next(step['run'] for step in workflow['jobs']['publish']['steps'] if step.get('name')=='Build branch assets')
+        cases=[('refs/heads/main','false',True,'prod'),('refs/heads/develop','false',True,'dev'),('refs/heads/develop','true',True,'prod'),('refs/heads/feature','true',False,None),('refs/tags/main','true',False,None)]
+        for ref,candidate,allowed,suffix in cases:
+            with self.subTest(ref=ref,candidate=candidate), tempfile.TemporaryDirectory() as tmp:
+                folder=Path(tmp)
+                for name in ['npm','node','npx']:
+                    executable=folder/name
+                    executable.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$COMMAND_LOG"\n')
+                    executable.chmod(0o755)
+                out=folder/'github-env';log=folder/'commands'
+                env=dict(os.environ,PATH=str(folder)+os.pathsep+os.environ['PATH'],GITHUB_REF=ref,GITHUB_REF_NAME=ref.rsplit('/',1)[1],PRODUCTION_CANDIDATE=candidate,GITHUB_ENV=str(out),GAR_ROOT='registry',COMMAND_LOG=str(log))
+                result=subprocess.run(['bash','-e','-o','pipefail','-c',script],cwd=folder,env=env,capture_output=True,text=True)
+                self.assertEqual(result.returncode,0 if allowed else 1,result.stderr)
+                if allowed:
+                    self.assertTrue(out.read_text().strip().endswith('-'+suffix))
+                    self.assertTrue(log.is_file())
+                else:
+                    self.assertFalse(log.exists())
+                    self.assertFalse(out.exists())
 
 
 class DeployShellTests(unittest.TestCase):
+    def test_unchanged_release_advances_gitops(self):
+        self.run_release(same_digest=True)
+
     def test_release_and_retry(self):
         self.run_release(reject_once=True)
 
@@ -48,7 +91,7 @@ class DeployShellTests(unittest.TestCase):
     def test_non_main_rejected(self):
         self.run_release(non_main=True)
 
-    def run_release(self, reject_once=False, stale=False, non_main=False):
+    def run_release(self, reject_once=False, stale=False, non_main=False, same_digest=False):
         import os
         import shutil
         import subprocess
@@ -79,6 +122,8 @@ class DeployShellTests(unittest.TestCase):
             git('config','user.email','test@example.invalid',cwd=checkout)
             git('config','user.name','test',cwd=checkout)
             fixture=ReleaseTests();fixture.setUp()
+            if same_digest:
+                fixture.doc["spec"]["template"]["spec"]["initContainers"][0]["image"]=m.IMAGE+"@sha256:"+"b"*64
             manifest=checkout/m.MANIFEST
             manifest.parent.mkdir(parents=True)
             manifest.write_text(fixture.render())

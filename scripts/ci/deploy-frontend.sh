@@ -21,11 +21,10 @@ for attempt in 1 2 3; do
   git -C gitops checkout --detach FETCH_HEAD
   python3 scripts/ci/update-frontend-image.py
   if git -C gitops diff --quiet -- "$manifest"; then
-    echo 'Desired image already recorded in GitOps.'
-    exit 0
+    echo 'Image unchanged; recording release ordering in GitOps.'
   fi
   git -C gitops add -- "$manifest"
-  git -C gitops commit -m "deploy(frontend-wallet): ${GITHUB_SHA}"
+  git -C gitops commit --allow-empty -m "deploy(frontend-wallet): ${GITHUB_SHA}"
   latest=$(git ls-remote "$source_repo" refs/heads/main | cut -f1)
   if [[ "$latest" != "$GITHUB_SHA" ]]; then
     echo 'Skipping superseded main revision before push.'

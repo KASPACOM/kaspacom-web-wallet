@@ -43,6 +43,10 @@ jobs:
         env:
           PRODUCTION_CANDIDATE: ${{ github.event_name == 'workflow_dispatch' && inputs.production_candidate }}
         run: |
+          case "$GITHUB_REF" in
+            refs/heads/develop|refs/heads/main) ;;
+            *) echo "Unsupported branch: $GITHUB_REF_NAME" >&2; exit 1 ;;
+          esac
           if [[ "$PRODUCTION_CANDIDATE" == true ]]; then
             node scripts/write-build-release.mjs && npx ng build
             suffix=prod
@@ -131,10 +135,11 @@ jobs:
         run: python3 scripts/ci/test-frontend-release.py
       - name: Authenticate existing GitOps publisher
         id: gitops-token
-        uses: actions/create-github-app-token@v1
+        uses: actions/create-github-app-token@v2
         with:
           owner: KASPACOM
           repositories: argo-cd
+          permission-contents: write
           app-id: ${{ secrets.ARGO_GH_APP_ID }}
           private-key: ${{ secrets.ARGO_GH_APP_PRIVATE_KEY }}
       - name: Check out GitOps release branch
@@ -159,10 +164,11 @@ jobs:
     steps:
       - name: Authenticate existing GitOps publisher
         id: gitops-token
-        uses: actions/create-github-app-token@v1
+        uses: actions/create-github-app-token@v2
         with:
           owner: KASPACOM
           repositories: argo-cd
+          permission-contents: write
           app-id: ${{ secrets.ARGO_GH_APP_ID }}
           private-key: ${{ secrets.ARGO_GH_APP_PRIVATE_KEY }}
       - name: Verify GitOps repository access
@@ -171,4 +177,5 @@ jobs:
           repository: KASPACOM/argo-cd
           ref: feat/gcp-staging-20261225
           token: ${{ steps.gitops-token.outputs.token }}
-          persist-credentials: false
+      - name: Verify write transport without updating GitOps
+        run: git push --dry-run origin HEAD:refs/heads/feat/gcp-staging-20261225
